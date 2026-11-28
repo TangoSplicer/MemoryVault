@@ -59,6 +59,20 @@ export interface PersonQuickView {
   reminders: VaultNode[];
 }
 
+/**
+ * The centre node's own quick view: memories, events and things to
+ * remember attached directly to the centre node, with no person
+ * attached — "just for me". Grouped and sorted exactly like a
+ * person's quick view: reminders first, then events date-sorted,
+ * then memories newest first.
+ */
+export interface CentreQuickView {
+  centre: VaultNode;
+  memories: VaultNode[];
+  events: VaultNode[];
+  reminders: VaultNode[];
+}
+
 export interface PersonSummary {
   id: string;
   name: string;
@@ -70,4 +84,4 @@ export type Screen =
   | { name: "home" }
   | { name: "graph" }
   | { name: "person"; personId: string }
-  | { name: "capture"; personId?: string; kind?: CaptureKind };
+  | { name: "capture"; personId?: string; kind?: CaptureKind; forCentre?: boolean };

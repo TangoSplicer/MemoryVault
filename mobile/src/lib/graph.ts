@@ -36,19 +36,23 @@ export interface GraphFilters {
   persons: string[];
   /** Node kinds to show. Empty means no kind filter. */
   kinds: NodeKind[];
+  /** Show only the centre node and its own items ("Just for me"). */
+  justForMe: boolean;
 }
 
 export const EMPTY_FILTERS: GraphFilters = {
   areas: [],
   persons: [],
   kinds: [],
+  justForMe: false,
 };
 
 export function filtersActive(filters: GraphFilters): boolean {
   return (
     filters.areas.length > 0 ||
     filters.persons.length > 0 ||
-    filters.kinds.length > 0
+    filters.kinds.length > 0 ||
+    filters.justForMe
   );
 }
 
@@ -120,6 +124,27 @@ export function applyFilters(
     }
   }
 
+  // "Just for me" filter: the centre node and the items attached
+  // directly to it — memories, events and things to remember with
+  // no person attached. (The ancestor step below keeps the centre
+  // anyway; this adds its own items.)
+  if (filters.justForMe) {
+    const centreNode = nodes.find((n) => n.kind === "centre");
+    if (centreNode) {
+      visible.add(centreNode.id);
+      for (const item of edges
+        .filter((e) => e.from === centreNode.id)
+        .map((e) => byId.get(e.to))
+        .filter(
+          (n): n is VaultNode =>
+            n !== undefined &&
+            (n.kind === "memory" || n.kind === "event" || n.kind === "reminder"),
+        )) {
+        visible.add(item.id);
+      }
+    }
+  }
+
   // Ancestors of every shown node, so nothing floats without context.
   const queue = [...visible];
   while (queue.length > 0) {
@@ -150,8 +175,11 @@ export interface PlacedNode {
  * Deterministic radial layout. Centre at (0, 0); areas on a ring of
  * radius 280; people on a ring of radius 560 around their area's
  * angle; memories, events and reminders on a ring of radius 800
- * around their person's angle. Children are spread evenly, so nodes
- * do not sit in a clump or overlap for a reasonable number of nodes.
+ * around their person's angle. Items attached directly to the centre
+ * node ("Just for me") ring the centre itself on a radius of 170 —
+ * inside the areas ring, so they are clearly the centre's own.
+ * Children are spread evenly, so nodes do not sit in a clump or
+ * overlap for a reasonable number of nodes.
  * A person in more than one area is placed once, at the average
  * angle of their areas, with an edge drawn to each area — so they
  * are reachable from both, instead of being drawn twice or hidden
@@ -235,6 +263,25 @@ export function layoutGraph(
         node: item,
         x: Math.cos(iAngle) * 800,
         y: Math.sin(iAngle) * 800,
+      });
+    });
+  }
+
+  // Items attached directly to the centre node ("Just for me"):
+  // ring the centre itself on a radius of 170, inside the areas
+  // ring, spread evenly so they do not sit on top of each other or
+  // of the centre node. Their edge to the centre keeps them anchored.
+  if (centre) {
+    const centreItems = childrenOf(centre.id).filter(
+      (n) => n.kind === "memory" || n.kind === "event" || n.kind === "reminder",
+    );
+    centreItems.forEach((item, i) => {
+      const angle =
+        (2 * Math.PI * i) / Math.max(centreItems.length, 1) - Math.PI / 2;
+      placed.set(item.id, {
+        node: item,
+        x: Math.cos(angle) * 170,
+        y: Math.sin(angle) * 170,
       });
     });
   }

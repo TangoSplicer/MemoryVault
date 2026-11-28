@@ -13,7 +13,13 @@
  * actually succeeded. It must never show a false "saved" message.
  */
 
-import type { Edge, NodeKind, PersonQuickView, VaultNode } from "./types";
+import type {
+  CentreQuickView,
+  Edge,
+  NodeKind,
+  PersonQuickView,
+  VaultNode,
+} from "./types";
 
 export interface ItemOptions {
   /** Optional date the item is due / happens, ISO YYYY-MM-DD internally (the user types DD/MM/YYYY). */
@@ -245,6 +251,38 @@ export class VaultStore {
     return id;
   }
 
+  private addLinkedToOwners(
+    ownerIds: string[],
+    kind: NodeKind,
+    title: string,
+    note: string,
+    date: string,
+    label: string,
+    options: ItemOptions = {},
+  ): string {
+    if (ownerIds.length === 0) {
+      throw new Error("Choose who this is for — Just for me, or a person.");
+    }
+    // Validate every owner before writing anything, so a bad id can
+    // never leave a half-saved node behind. An owner is the centre
+    // node or a person — never an area.
+    for (const ownerId of ownerIds) {
+      const owner = this.nodes.get(ownerId);
+      if (!owner || (owner.kind !== "centre" && owner.kind !== "person")) {
+        throw new Error("That owner is not in the vault.");
+      }
+    }
+    // One shared node, linked to each person — a memory between family
+    // members is the same memory for all of them, not a copy each.
+    // The same holds when the centre node is one of the owners: one
+    // node, linked to the centre and to each person.
+    const id = this.addNode(kind, title, note, date, options);
+    for (const ownerId of ownerIds) {
+      this.addEdge(ownerId, id, label);
+    }
+    return id;
+  }
+
   private addLinkedToPeople(
     personIds: string[],
     kind: NodeKind,
@@ -257,21 +295,15 @@ export class VaultStore {
     if (personIds.length === 0) {
       throw new Error("Choose a person first.");
     }
-    // Validate every person before writing anything, so a bad id can
-    // never leave a half-saved node behind.
-    for (const personId of personIds) {
-      const person = this.nodes.get(personId);
-      if (!person || person.kind !== "person") {
-        throw new Error("That person is not in the vault.");
-      }
-    }
-    // One shared node, linked to each person — a memory between family
-    // members is the same memory for all of them, not a copy each.
-    const id = this.addNode(kind, title, note, date, options);
-    for (const personId of personIds) {
-      this.addEdge(personId, id, label);
-    }
-    return id;
+    return this.addLinkedToOwners(
+      personIds,
+      kind,
+      title,
+      note,
+      date,
+      label,
+      options,
+    );
   }
 
   /**
@@ -371,6 +403,171 @@ export class VaultStore {
   }
 
   /**
+   * Items attached directly to the centre node — "just for me", with
+   * no person attached. A memory, event or thing to remember that is
+   * only yours has nowhere else to go, so it links straight to the
+   * centre node. The same optional happened date (and, for events
+   * and reminders, the same notification toggle) applies as for a
+   * person's items.
+   */
+  addMemoryForCentre(
+    title: string,
+    note = "",
+    options: ItemOptions = {},
+  ): string {
+    const centre = this.centre();
+    if (!centre) {
+      throw new Error("Set up your centre node first.");
+    }
+    checkDates("", options.happenedDate ?? "");
+    return this.addLinkedToOwners([centre.id], "memory", title, note, "", "has", options);
+  }
+
+  /** A dated event attached directly to the centre node. */
+  addEventForCentre(
+    title: string,
+    date = "",
+    note = "",
+    options: ItemOptions = {},
+  ): string {
+    const centre = this.centre();
+    if (!centre) {
+      throw new Error("Set up your centre node first.");
+    }
+    if (options.notify && date === "") {
+      throw new Error(
+        "Pick a date to be notified on, or switch the notification off.",
+      );
+    }
+    checkDates(date, options.happenedDate ?? "");
+    return this.addLinkedToOwners([centre.id], "event", title, note, date, "has", options);
+  }
+
+  /**
+   * A thing to remember for the centre node only. Reminders stay
+   * single-owner: this one belongs to the centre node, not to a person.
+   */
+  addReminderForCentre(
+    title: string,
+    note = "",
+    options: ItemOptions = {},
+  ): string {
+    const centre = this.centre();
+    if (!centre) {
+      throw new Error("Set up your centre node first.");
+    }
+    if (options.notify && (options.date ?? "") === "") {
+      throw new Error(
+        "Pick a date to be notified on, or switch the notification off.",
+      );
+    }
+    return this.addLinkedToOwners(
+      [centre.id],
+      "reminder",
+      title,
+      note,
+      options.date ?? "",
+      "remember",
+      options,
+    );
+  }
+
+  /**
+   * A memory linked to the centre node AND one or more people — one
+   * shared node, appearing in the centre node's "Just for me" list
+   * and in each selected person's quick view.
+   */
+  addMemoryForCentreAndPeople(
+    personIds: string[],
+    title: string,
+    note = "",
+    options: ItemOptions = {},
+  ): string {
+    const centre = this.centre();
+    if (!centre) {
+      throw new Error("Set up your centre node first.");
+    }
+    checkDates("", options.happenedDate ?? "");
+    return this.addLinkedToOwners(
+      [centre.id, ...personIds],
+      "memory",
+      title,
+      note,
+      "",
+      "has",
+      options,
+    );
+  }
+
+  /** An event linked to the centre node AND one or more people — one shared node. */
+  addEventForCentreAndPeople(
+    personIds: string[],
+    title: string,
+    date = "",
+    note = "",
+    options: ItemOptions = {},
+  ): string {
+    const centre = this.centre();
+    if (!centre) {
+      throw new Error("Set up your centre node first.");
+    }
+    if (options.notify && date === "") {
+      throw new Error(
+        "Pick a date to be notified on, or switch the notification off.",
+      );
+    }
+    checkDates(date, options.happenedDate ?? "");
+    return this.addLinkedToOwners(
+      [centre.id, ...personIds],
+      "event",
+      title,
+      note,
+      date,
+      "has",
+      options,
+    );
+  }
+
+  /** Memories, events and reminders attached directly to the centre node. */
+  centreItems(): VaultNode[] {
+    const centre = this.centre();
+    if (!centre) return [];
+    return this.childrenOf(centre.id).filter(
+      (n) => n.kind === "memory" || n.kind === "event" || n.kind === "reminder",
+    );
+  }
+
+  /**
+   * The centre node's quick view: its own items, grouped and sorted
+   * exactly like a person's quick view — reminders in the order
+   * added, events date-sorted (undated last), memories newest first.
+   * Returns undefined until the centre node is set up.
+   */
+  centreQuickView(): CentreQuickView | undefined {
+    const centre = this.centre();
+    if (!centre) return undefined;
+    const view: CentreQuickView = {
+      centre,
+      memories: [],
+      events: [],
+      reminders: [],
+    };
+    for (const child of this.centreItems()) {
+      if (child.kind === "memory") view.memories.push(child);
+      else if (child.kind === "event") view.events.push(child);
+      else if (child.kind === "reminder") view.reminders.push(child);
+    }
+    view.events.sort((a, b) => {
+      if (a.date === "" && b.date === "") return 0;
+      if (a.date === "") return 1;
+      if (b.date === "") return -1;
+      return a.date.localeCompare(b.date);
+    });
+    view.memories.sort((a, b) => numericId(b.id) - numericId(a.id));
+    return view;
+  }
+
+  /**
    * Items to surface on a given date (ISO YYYY-MM-DD): reminders and
    * events with notifications switched on whose date is that day.
    * Callers pass the LOCAL today (see `todayISO` in lib/dates) — the
@@ -378,8 +575,12 @@ export class VaultStore {
    * This is the in-app reminder surface — the app shows these when
    * it is opened, because no system notification is scheduled yet.
    */
-  dueItems(onDate: string): { item: VaultNode; people: VaultNode[] }[] {
-    const out: { item: VaultNode; people: VaultNode[] }[] = [];
+  dueItems(onDate: string): {
+    item: VaultNode;
+    people: VaultNode[];
+    centre: boolean;
+  }[] {
+    const out: { item: VaultNode; people: VaultNode[]; centre: boolean }[] = [];
     for (const node of this.nodes.values()) {
       if (
         (node.kind !== "reminder" && node.kind !== "event") ||
@@ -389,11 +590,15 @@ export class VaultStore {
       ) {
         continue;
       }
-      const people = this.allEdges()
+      const owners = this.allEdges()
         .filter((e) => e.to === node.id)
         .map((e) => this.nodes.get(e.from))
-        .filter((n): n is VaultNode => n !== undefined && n.kind === "person");
-      out.push({ item: node, people });
+        .filter((n): n is VaultNode => n !== undefined);
+      const people = owners.filter((n) => n.kind === "person");
+      // A centre-node item has the centre node as an owner instead
+      // of (or as well as) a person — it is still due today.
+      const centre = owners.some((n) => n.kind === "centre");
+      out.push({ item: node, people, centre });
     }
     return out;
   }
