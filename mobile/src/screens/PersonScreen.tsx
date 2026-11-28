@@ -68,6 +68,17 @@ function Section({
   );
 }
 
+function itemDetail(item: VaultNode, base: string): string {
+  const parts = [base].filter((p) => p !== "");
+  if (item.happenedDate !== "") {
+    parts.push(`Happened ${item.happenedDate}`);
+  }
+  if (item.notify && item.date !== "") {
+    parts.push(`Notify on ${item.date}`);
+  }
+  return parts.join(" · ");
+}
+
 export function PersonScreen({ personId, onBack, onCapture }: Props) {
   const view = vaultStore.personQuickView(personId);
 
@@ -94,6 +105,7 @@ export function PersonScreen({ personId, onBack, onCapture }: Props) {
   }
 
   const { person, reminders, events, memories } = view;
+  const areas = vaultStore.branchesOfPerson(personId);
 
   return (
     <ScrollView
@@ -112,6 +124,11 @@ export function PersonScreen({ personId, onBack, onCapture }: Props) {
       <Text style={styles.title}>
         What should I remember for {person.title}?
       </Text>
+      {areas.length > 0 ? (
+        <Text style={styles.body}>
+          In {areas.map((a) => a.title).join(", ")}
+        </Text>
+      ) : null}
       <Text style={styles.body}>{vaultStore.quickLine(personId)}</Text>
 
       <Section
@@ -120,7 +137,18 @@ export function PersonScreen({ personId, onBack, onCapture }: Props) {
         emptyText="Nothing to remember for this person yet. Add the first thing — a preference, a detail, something not to forget."
         addLabel={`Add a thing to remember for ${person.title}`}
         onAdd={() => onCapture(personId, "reminder")}
-        renderItem={(item) => ({ title: item.title, detail: item.note })}
+        renderItem={(item) => ({
+          title: item.title,
+          detail: itemDetail(
+            item,
+            [
+              item.note,
+              item.date !== "" ? `Due ${item.date}` : "",
+            ]
+              .filter((p) => p !== "")
+              .join(" · "),
+          ),
+        })}
       />
 
       <Section
@@ -131,7 +159,7 @@ export function PersonScreen({ personId, onBack, onCapture }: Props) {
         onAdd={() => onCapture(personId, "event")}
         renderItem={(item) => ({
           title: item.title,
-          detail: item.date !== "" ? item.date : "No date yet",
+          detail: itemDetail(item, item.date !== "" ? item.date : "No date yet"),
         })}
       />
 
@@ -141,7 +169,10 @@ export function PersonScreen({ personId, onBack, onCapture }: Props) {
         emptyText="No memories together yet. Add the first one — something you did, or a moment worth keeping."
         addLabel={`Add a memory with ${person.title}`}
         onAdd={() => onCapture(personId, "memory")}
-        renderItem={(item) => ({ title: item.title, detail: item.note })}
+        renderItem={(item) => ({
+          title: item.title,
+          detail: itemDetail(item, item.note),
+        })}
       />
     </ScrollView>
   );

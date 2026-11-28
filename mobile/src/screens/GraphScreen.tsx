@@ -205,11 +205,30 @@ export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
       return `${count} ${count === 1 ? "person" : "people"} in this area`;
     }
     if (node.kind === "person") {
-      const area = vaultStore.branchOfPerson(node.id);
-      return area ? `In ${area.title} · ${vaultStore.quickLine(node.id)}` : vaultStore.quickLine(node.id);
+      const areas = vaultStore.branchesOfPerson(node.id);
+      const areaText =
+        areas.length > 0
+          ? `In ${areas.map((a) => a.title).join(", ")} · `
+          : "";
+      return `${areaText}${vaultStore.quickLine(node.id)}`;
     }
     if (node.kind === "event") {
-      return node.date !== "" ? node.date : "No date yet";
+      const parts = [node.date !== "" ? node.date : "No date yet"];
+      if (node.happenedDate !== "") parts.push(`Happened ${node.happenedDate}`);
+      if (node.notify && node.date !== "") parts.push(`Notify on ${node.date}`);
+      return parts.join(" · ");
+    }
+    if (node.kind === "reminder") {
+      const parts = [node.note];
+      if (node.date !== "") parts.push(`Due ${node.date}`);
+      if (node.happenedDate !== "") parts.push(`Happened ${node.happenedDate}`);
+      if (node.notify && node.date !== "") parts.push(`Notify on ${node.date}`);
+      return parts.filter((p) => p !== "").join(" · ");
+    }
+    if (node.kind === "memory") {
+      const parts = [node.note];
+      if (node.happenedDate !== "") parts.push(`Happened ${node.happenedDate}`);
+      return parts.filter((p) => p !== "").join(" · ");
     }
     return node.note;
   }

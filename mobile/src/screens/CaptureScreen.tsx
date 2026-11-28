@@ -59,6 +59,13 @@ export function CaptureScreen({ personId, kind, onDone }: Props) {
   const [title, setTitle] = useState("");
   const [note, setNote] = useState("");
   const [date, setDate] = useState("");
+  // Optional date for when it actually happened — blank by default.
+  const [happenedDate, setHappenedDate] = useState("");
+  // Optional notification on the date — off by default. Stored on
+  // the item and shown in the app on the day; it is NOT a scheduled
+  // system notification yet (no notification library is wired up),
+  // and the toggle says so below.
+  const [notify, setNotify] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState("");
 
@@ -91,12 +98,28 @@ export function CaptureScreen({ personId, kind, onDone }: Props) {
       if (selectedPersonIds.length === 0) {
         throw new Error("Choose a person first.");
       }
+      // A notification needs a date to fire on — otherwise it would
+      // silently never happen. Say so instead of saving a dead toggle.
+      if (notify && date === "" && captureKind !== "memory") {
+        throw new Error(
+          "Pick a date to be notified on, or switch the notification off.",
+        );
+      }
       if (captureKind === "memory") {
-        vaultStore.addMemoryForPeople(selectedPersonIds, title, note);
+        vaultStore.addMemoryForPeople(selectedPersonIds, title, note, {
+          happenedDate,
+        });
       } else if (captureKind === "event") {
-        vaultStore.addEventForPeople(selectedPersonIds, title, date, note);
+        vaultStore.addEventForPeople(selectedPersonIds, title, date, note, {
+          happenedDate,
+          notify,
+        });
       } else {
-        vaultStore.addReminder(selectedPersonIds[0], title, note);
+        vaultStore.addReminder(selectedPersonIds[0], title, note, {
+          date,
+          happenedDate,
+          notify,
+        });
       }
       // Only reached if every store write succeeded.
       setSaved(true);
@@ -158,9 +181,17 @@ export function CaptureScreen({ personId, kind, onDone }: Props) {
         <>
           <Text style={styles.label}>
             {isMultiPerson(captureKind)
-              ? "For — tap to select more than one"
+              ? `For — ${selectedPersonIds.length} selected, tap to add more people`
               : "For"}
           </Text>
+          {isMultiPerson(captureKind) && personId ? (
+            <Text style={styles.body}>
+              Started from this person&apos;s quick view — tap other people
+              below to include them too. The saved{" "}
+              {captureKind === "event" ? "event" : "memory"} will appear for
+              everyone selected.
+            </Text>
+          ) : null}
           <View style={styles.kindRow}>
             {people.map((person) => {
               const selected = selectedPersonIds.includes(person.id);
@@ -213,6 +244,51 @@ export function CaptureScreen({ personId, kind, onDone }: Props) {
           style={styles.input}
           value={date}
         />
+      ) : null}
+      {captureKind === "reminder" ? (
+        <TextInput
+          accessibilityLabel="Due date, YYYY-MM-DD"
+          onChangeText={setDate}
+          placeholder="Due date — YYYY-MM-DD, or leave blank"
+          placeholderTextColor="#9AA7BD"
+          style={styles.input}
+          value={date}
+        />
+      ) : null}
+      <TextInput
+        accessibilityLabel="When it happened, YYYY-MM-DD, optional"
+        onChangeText={setHappenedDate}
+        placeholder="When did it happen? YYYY-MM-DD (optional)"
+        placeholderTextColor="#9AA7BD"
+        style={styles.input}
+        value={happenedDate}
+      />
+      {captureKind !== "memory" ? (
+        <>
+          <TouchableOpacity
+            accessibilityLabel={
+              notify
+                ? "Notification on the date, on — tap to switch off"
+                : "Notification on the date, off — tap to switch on"
+            }
+            accessibilityRole="button"
+            onPress={() => setNotify((n) => !n)}
+            style={[
+              styles.kindButton,
+              notify ? styles.kindButtonActive : undefined,
+              styles.notifyButton,
+            ]}
+          >
+            <Text style={styles.kindText}>
+              {notify ? "✓ " : ""}Notify me on this date
+            </Text>
+          </TouchableOpacity>
+          <Text style={styles.body}>
+            Optional, off by default. Shown in the app on the day — it is
+            not a system notification yet, so nothing will pop up while
+            the app is closed.
+          </Text>
+        </>
       ) : null}
       <TextInput
         accessibilityLabel="Details"
@@ -291,6 +367,7 @@ const styles = StyleSheet.create({
   kindRow: { flexDirection: "row", flexWrap: "wrap" },
   kindText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
   label: { color: "#FFFFFF", fontSize: 14, fontWeight: "600", marginTop: 20 },
+  notifyButton: { alignSelf: "flex-start", marginTop: 16 },
   root: { flex: 1 },
   title: { color: "#FFFFFF", fontSize: 22, fontWeight: "700" },
 });

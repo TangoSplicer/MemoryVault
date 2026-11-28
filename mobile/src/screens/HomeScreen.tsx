@@ -35,14 +35,31 @@ export function HomeScreen({
   const [centreName, setCentreName] = useState("");
   const [areaName, setAreaName] = useState("");
   const [personName, setPersonName] = useState("");
-  const [personAreaId, setPersonAreaId] = useState<string | undefined>(
-    undefined,
-  );
+  // Areas a new person belongs to — multi-select: a person can sit
+  // under several areas at once (e.g. Home and Work). Empty = no area.
+  const [personAreaIds, setPersonAreaIds] = useState<string[]>([]);
+  // Areas section is collapsed by default: a long list of area rows
+  // was something to scroll past every time. Collapsed, it is one
+  // compact row of chips; tap the heading to expand and manage areas.
+  const [areasOpen, setAreasOpen] = useState(false);
   const [error, setError] = useState("");
 
   const centre = vaultStore.centre();
   const branches = vaultStore.branches();
   const people = vaultStore.people();
+  // Items with notifications switched on, due today. This is the
+  // in-app reminder surface — shown when the app is opened. System
+  // notifications are not wired up yet (see the note in the section).
+  const today = new Date().toISOString().slice(0, 10);
+  const dueToday = centre ? vaultStore.dueItems(today) : [];
+
+  function togglePersonArea(areaId: string) {
+    setPersonAreaIds((prev) =>
+      prev.includes(areaId)
+        ? prev.filter((id) => id !== areaId)
+        : [...prev, areaId],
+    );
+  }
 
   function setupCentre() {
     setError("");
@@ -69,8 +86,9 @@ export function HomeScreen({
   function addPerson() {
     setError("");
     try {
-      vaultStore.addPerson(personName, personAreaId);
+      vaultStore.addPerson(personName, personAreaIds);
       setPersonName("");
+      setPersonAreaIds([]);
       refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not add that person.");
@@ -101,56 +119,108 @@ export function HomeScreen({
             <Text style={styles.captureText}>Open graph</Text>
           </TouchableOpacity>
 
-          <Text style={styles.section}>Areas of life</Text>
-          {branches.length === 0 ? (
+          <TouchableOpacity
+            accessibilityLabel={
+              areasOpen ? "Hide areas of life" : "Show areas of life"
+            }
+            accessibilityRole="button"
+            onPress={() => setAreasOpen((o) => !o)}
+            style={styles.sectionHeader}
+          >
+            <Text style={styles.section}>
+              {areasOpen ? "▾" : "▸"} Areas of life ({branches.length})
+            </Text>
+          </TouchableOpacity>
+          {areasOpen ? (
+            <>
+              {branches.length === 0 ? (
+                <Text style={styles.body}>
+                  No areas yet. Add one below — Work, Home, or something of
+                  your own. Areas sit under you as the centre node, and people
+                  can sit under one or more areas.
+                </Text>
+              ) : (
+                branches.map((branch) => (
+                  <View key={branch.id} style={styles.personRow}>
+                    <Text style={styles.personName}>{branch.title}</Text>
+                    <Text style={styles.personLine}>
+                      {vaultStore.peopleInBranch(branch.id).length}{" "}
+                      {vaultStore.peopleInBranch(branch.id).length === 1
+                        ? "person"
+                        : "people"}
+                    </Text>
+                  </View>
+                ))
+              )}
+              <Text style={styles.label}>Suggestions — tap to fill in</Text>
+              <View style={styles.chipRow}>
+                {AREA_SUGGESTIONS.map((suggestion) => (
+                  <TouchableOpacity
+                    key={suggestion}
+                    accessibilityLabel={`Use ${suggestion} as the area name`}
+                    accessibilityRole="button"
+                    onPress={() => setAreaName(suggestion)}
+                    style={styles.chip}
+                  >
+                    <Text style={styles.chipText}>{suggestion}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              <TextInput
+                accessibilityLabel="Name of an area of life to add"
+                onChangeText={setAreaName}
+                placeholder="Add an area — Work, Home, or your own"
+                placeholderTextColor="#9AA7BD"
+                style={styles.input}
+                value={areaName}
+              />
+              <TouchableOpacity
+                accessibilityLabel="Add this area to the vault"
+                accessibilityRole="button"
+                onPress={addArea}
+                style={styles.captureButton}
+              >
+                <Text style={styles.captureText}>+ Add area</Text>
+              </TouchableOpacity>
+            </>
+          ) : branches.length === 0 ? (
             <Text style={styles.body}>
-              No areas yet. Add one below — Work, Home, or something of
-              your own. Areas sit under you as the centre node, and people
-              sit under an area.
+              No areas yet — tap the heading above to add one.
             </Text>
           ) : (
-            branches.map((branch) => (
-              <View key={branch.id} style={styles.personRow}>
-                <Text style={styles.personName}>{branch.title}</Text>
-                <Text style={styles.personLine}>
-                  {vaultStore.peopleInBranch(branch.id).length}{" "}
-                  {vaultStore.peopleInBranch(branch.id).length === 1
-                    ? "person"
-                    : "people"}
-                </Text>
-              </View>
-            ))
+            // Collapsed: one compact row of area chips, no long list
+            // to scroll past. Tap the heading to expand and manage.
+            <View style={styles.chipRow}>
+              {branches.map((branch) => (
+                <View key={branch.id} style={styles.chip}>
+                  <Text style={styles.chipText}>
+                    {branch.title} ·{" "}
+                    {vaultStore.peopleInBranch(branch.id).length}
+                  </Text>
+                </View>
+              ))}
+            </View>
           )}
-          <Text style={styles.label}>Suggestions — tap to fill in</Text>
-          <View style={styles.chipRow}>
-            {AREA_SUGGESTIONS.map((suggestion) => (
-              <TouchableOpacity
-                key={suggestion}
-                accessibilityLabel={`Use ${suggestion} as the area name`}
-                accessibilityRole="button"
-                onPress={() => setAreaName(suggestion)}
-                style={styles.chip}
-              >
-                <Text style={styles.chipText}>{suggestion}</Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-          <TextInput
-            accessibilityLabel="Name of an area of life to add"
-            onChangeText={setAreaName}
-            placeholder="Add an area — Work, Home, or your own"
-            placeholderTextColor="#9AA7BD"
-            style={styles.input}
-            value={areaName}
-          />
-          <TouchableOpacity
-            accessibilityLabel="Add this area to the vault"
-            accessibilityRole="button"
-            onPress={addArea}
-            style={styles.captureButton}
-          >
-            <Text style={styles.captureText}>+ Add area</Text>
-          </TouchableOpacity>
+
+          {dueToday.length > 0 ? (
+            <>
+              <Text style={styles.section}>Due today — reminders</Text>
+              {dueToday.map(({ item, people: itemPeople }) => (
+                <View key={item.id} style={styles.personRow}>
+                  <Text style={styles.personName}>{item.title}</Text>
+                  <Text style={styles.personLine}>
+                    {item.kind === "event" ? "Event" : "Thing to remember"} ·{" "}
+                    {itemPeople.map((p) => p.title).join(", ")}
+                  </Text>
+                </View>
+              ))}
+              <Text style={styles.body}>
+                These are shown here when you open the app. System
+                notifications are not wired up yet — nothing will pop up
+                while the app is closed.
+              </Text>
+            </>
+          ) : null}
         </>
       ) : (
         <>
@@ -185,20 +255,26 @@ export function HomeScreen({
               you can save memories, events and things to remember for them.
             </Text>
           ) : (
-            people.map((person) => (
-              <TouchableOpacity
-                key={person.id}
-                accessibilityLabel={`Open quick view for ${person.title}`}
-                accessibilityRole="button"
-                onPress={() => onOpenPerson(person.id)}
-                style={styles.personRow}
-              >
-                <Text style={styles.personName}>{person.title}</Text>
-                <Text style={styles.personLine}>
-                  {vaultStore.quickLine(person.id)}
-                </Text>
-              </TouchableOpacity>
-            ))
+            people.map((person) => {
+              const areas = vaultStore.branchesOfPerson(person.id);
+              return (
+                <TouchableOpacity
+                  key={person.id}
+                  accessibilityLabel={`Open quick view for ${person.title}`}
+                  accessibilityRole="button"
+                  onPress={() => onOpenPerson(person.id)}
+                  style={styles.personRow}
+                >
+                  <Text style={styles.personName}>{person.title}</Text>
+                  <Text style={styles.personLine}>
+                    {areas.length > 0
+                      ? `${areas.map((a) => a.title).join(", ")} · `
+                      : ""}
+                    {vaultStore.quickLine(person.id)}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })
           )}
 
           <TextInput
@@ -212,34 +288,46 @@ export function HomeScreen({
           {branches.length > 0 ? (
             <>
               <Text style={styles.label}>
-                Under which area? (optional)
+                Under which areas? (optional — tap more than one)
               </Text>
               <View style={styles.chipRow}>
                 <TouchableOpacity
                   accessibilityLabel="Add this person with no area"
                   accessibilityRole="button"
-                  onPress={() => setPersonAreaId(undefined)}
+                  onPress={() => setPersonAreaIds([])}
                   style={[
                     styles.chip,
-                    personAreaId === undefined ? styles.chipOn : undefined,
+                    personAreaIds.length === 0 ? styles.chipOn : undefined,
                   ]}
                 >
-                  <Text style={styles.chipText}>No area</Text>
+                  <Text style={styles.chipText}>
+                    {personAreaIds.length === 0 ? "✓ " : ""}No area
+                  </Text>
                 </TouchableOpacity>
-                {branches.map((branch) => (
-                  <TouchableOpacity
-                    key={branch.id}
-                    accessibilityLabel={`Add this person under ${branch.title}`}
-                    accessibilityRole="button"
-                    onPress={() => setPersonAreaId(branch.id)}
-                    style={[
-                      styles.chip,
-                      personAreaId === branch.id ? styles.chipOn : undefined,
-                    ]}
-                  >
-                    <Text style={styles.chipText}>{branch.title}</Text>
-                  </TouchableOpacity>
-                ))}
+                {branches.map((branch) => {
+                  const selected = personAreaIds.includes(branch.id);
+                  return (
+                    <TouchableOpacity
+                      key={branch.id}
+                      accessibilityLabel={
+                        selected
+                          ? `${branch.title}, selected for this person`
+                          : `Add this person under ${branch.title}`
+                      }
+                      accessibilityRole="button"
+                      onPress={() => togglePersonArea(branch.id)}
+                      style={[
+                        styles.chip,
+                        selected ? styles.chipOn : undefined,
+                      ]}
+                    >
+                      <Text style={styles.chipText}>
+                        {selected ? "✓ " : ""}
+                        {branch.title}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
               </View>
             </>
           ) : null}
@@ -315,6 +403,7 @@ const styles = StyleSheet.create({
     minHeight: 44,
     padding: 12,
   },
+  sectionHeader: { marginTop: 20, minHeight: 44, justifyContent: "center" },
   root: { flex: 1 },
   content: { padding: 16, paddingBottom: 24 },
   section: { color: "#FFFFFF", fontSize: 14, fontWeight: "600", marginTop: 20 },
