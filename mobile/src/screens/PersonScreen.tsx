@@ -1,5 +1,6 @@
 import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { vaultStore } from "../lib/store";
+import { isoToUK } from "../lib/dates";
 import type { CaptureKind, VaultNode } from "../lib/types";
 
 /**
@@ -71,10 +72,10 @@ function Section({
 function itemDetail(item: VaultNode, base: string): string {
   const parts = [base].filter((p) => p !== "");
   if (item.happenedDate !== "") {
-    parts.push(`Happened ${item.happenedDate}`);
+    parts.push(`Happened ${isoToUK(item.happenedDate)}`);
   }
   if (item.notify && item.date !== "") {
-    parts.push(`Notify on ${item.date}`);
+    parts.push(`Notify on ${isoToUK(item.date)}`);
   }
   return parts.join(" · ");
 }
@@ -143,7 +144,7 @@ export function PersonScreen({ personId, onBack, onCapture }: Props) {
             item,
             [
               item.note,
-              item.date !== "" ? `Due ${item.date}` : "",
+              item.date !== "" ? `Due ${isoToUK(item.date)}` : "",
             ]
               .filter((p) => p !== "")
               .join(" · "),
@@ -159,7 +160,7 @@ export function PersonScreen({ personId, onBack, onCapture }: Props) {
         onAdd={() => onCapture(personId, "event")}
         renderItem={(item) => ({
           title: item.title,
-          detail: itemDetail(item, item.date !== "" ? item.date : "No date yet"),
+          detail: itemDetail(item, item.date !== "" ? isoToUK(item.date) : "No date yet"),
         })}
       />
 

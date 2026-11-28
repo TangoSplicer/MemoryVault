@@ -8,6 +8,7 @@ import {
   View,
 } from "react-native";
 import { vaultStore } from "../lib/store";
+import { ukToISO } from "../lib/dates";
 import type { CaptureKind } from "../lib/types";
 
 /**
@@ -98,26 +99,32 @@ export function CaptureScreen({ personId, kind, onDone }: Props) {
       if (selectedPersonIds.length === 0) {
         throw new Error("Choose a person first.");
       }
+      // Dates are typed DD/MM/YYYY (e.g. 28/11/2026) and converted
+      // to ISO for the store here — a bad date throws a plain-words
+      // error instead of saving something that can never match.
+      const isoDate = ukToISO(date);
+      const isoHappened = ukToISO(happenedDate);
       // A notification needs a date to fire on — otherwise it would
       // silently never happen. Say so instead of saving a dead toggle.
-      if (notify && date === "" && captureKind !== "memory") {
+      // (The store enforces this too, so no entry path can skip it.)
+      if (notify && isoDate === "" && captureKind !== "memory") {
         throw new Error(
           "Pick a date to be notified on, or switch the notification off.",
         );
       }
       if (captureKind === "memory") {
         vaultStore.addMemoryForPeople(selectedPersonIds, title, note, {
-          happenedDate,
+          happenedDate: isoHappened,
         });
       } else if (captureKind === "event") {
-        vaultStore.addEventForPeople(selectedPersonIds, title, date, note, {
-          happenedDate,
+        vaultStore.addEventForPeople(selectedPersonIds, title, isoDate, note, {
+          happenedDate: isoHappened,
           notify,
         });
       } else {
         vaultStore.addReminder(selectedPersonIds[0], title, note, {
-          date,
-          happenedDate,
+          date: isoDate,
+          happenedDate: isoHappened,
           notify,
         });
       }
@@ -155,6 +162,7 @@ export function CaptureScreen({ personId, kind, onDone }: Props) {
     <ScrollView style={styles.root} contentContainerStyle={styles.content}>
       <Text style={styles.title}>Add {KIND_LABELS[captureKind].toLowerCase()}</Text>
 
+      <Text style={styles.label}>What are you adding?</Text>
       <View style={styles.kindRow}>
         {(Object.keys(KIND_LABELS) as CaptureKind[]).map((k) => (
           <TouchableOpacity
@@ -237,9 +245,9 @@ export function CaptureScreen({ personId, kind, onDone }: Props) {
       />
       {captureKind === "event" ? (
         <TextInput
-          accessibilityLabel="Date, YYYY-MM-DD"
+          accessibilityLabel="Date, day month year"
           onChangeText={setDate}
-          placeholder="Date — YYYY-MM-DD, or leave blank"
+          placeholder="Date — DD/MM/YYYY, or leave blank"
           placeholderTextColor="#9AA7BD"
           style={styles.input}
           value={date}
@@ -247,22 +255,28 @@ export function CaptureScreen({ personId, kind, onDone }: Props) {
       ) : null}
       {captureKind === "reminder" ? (
         <TextInput
-          accessibilityLabel="Due date, YYYY-MM-DD"
+          accessibilityLabel="Due date, day month year"
           onChangeText={setDate}
-          placeholder="Due date — YYYY-MM-DD, or leave blank"
+          placeholder="Due date — DD/MM/YYYY, or leave blank"
           placeholderTextColor="#9AA7BD"
           style={styles.input}
           value={date}
         />
       ) : null}
       <TextInput
-        accessibilityLabel="When it happened, YYYY-MM-DD, optional"
+        accessibilityLabel="When it happened, day month year, optional"
         onChangeText={setHappenedDate}
-        placeholder="When did it happen? YYYY-MM-DD (optional)"
+        placeholder="When did it happen? DD/MM/YYYY (optional)"
         placeholderTextColor="#9AA7BD"
         style={styles.input}
         value={happenedDate}
       />
+      {captureKind === "memory" ? (
+        <Text style={styles.body}>
+          Memories don&apos;t have a notification — switch to Event or
+          Thing to remember above to set one on a date.
+        </Text>
+      ) : null}
       {captureKind !== "memory" ? (
         <>
           <TouchableOpacity

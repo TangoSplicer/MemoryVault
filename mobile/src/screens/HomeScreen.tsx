@@ -8,6 +8,7 @@ import {
   View,
 } from "react-native";
 import { vaultStore } from "../lib/store";
+import { todayISO } from "../lib/dates";
 import { AREA_SUGGESTIONS } from "../lib/graph";
 
 /**
@@ -50,7 +51,10 @@ export function HomeScreen({
   // Items with notifications switched on, due today. This is the
   // in-app reminder surface — shown when the app is opened. System
   // notifications are not wired up yet (see the note in the section).
-  const today = new Date().toISOString().slice(0, 10);
+  // Today is the phone's LOCAL date: the old UTC date could be a
+  // different day from the date on the phone, so an item due today
+  // would never match and the section never appeared.
+  const today = todayISO();
   const dueToday = centre ? vaultStore.dueItems(today) : [];
 
   function togglePersonArea(areaId: string) {

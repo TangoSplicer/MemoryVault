@@ -9,6 +9,7 @@ import {
   useWindowDimensions,
 } from "react-native";
 import { vaultStore } from "../lib/store";
+import { isoToUK } from "../lib/dates";
 import {
   AREA_SUGGESTIONS,
   EMPTY_FILTERS,
@@ -213,21 +214,21 @@ export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
       return `${areaText}${vaultStore.quickLine(node.id)}`;
     }
     if (node.kind === "event") {
-      const parts = [node.date !== "" ? node.date : "No date yet"];
-      if (node.happenedDate !== "") parts.push(`Happened ${node.happenedDate}`);
-      if (node.notify && node.date !== "") parts.push(`Notify on ${node.date}`);
+      const parts = [node.date !== "" ? isoToUK(node.date) : "No date yet"];
+      if (node.happenedDate !== "") parts.push(`Happened ${isoToUK(node.happenedDate)}`);
+      if (node.notify && node.date !== "") parts.push(`Notify on ${isoToUK(node.date)}`);
       return parts.join(" · ");
     }
     if (node.kind === "reminder") {
       const parts = [node.note];
-      if (node.date !== "") parts.push(`Due ${node.date}`);
-      if (node.happenedDate !== "") parts.push(`Happened ${node.happenedDate}`);
-      if (node.notify && node.date !== "") parts.push(`Notify on ${node.date}`);
+      if (node.date !== "") parts.push(`Due ${isoToUK(node.date)}`);
+      if (node.happenedDate !== "") parts.push(`Happened ${isoToUK(node.happenedDate)}`);
+      if (node.notify && node.date !== "") parts.push(`Notify on ${isoToUK(node.date)}`);
       return parts.filter((p) => p !== "").join(" · ");
     }
     if (node.kind === "memory") {
       const parts = [node.note];
-      if (node.happenedDate !== "") parts.push(`Happened ${node.happenedDate}`);
+      if (node.happenedDate !== "") parts.push(`Happened ${isoToUK(node.happenedDate)}`);
       return parts.filter((p) => p !== "").join(" · ");
     }
     return node.note;
