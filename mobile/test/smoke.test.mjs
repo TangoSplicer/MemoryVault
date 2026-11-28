@@ -96,11 +96,83 @@ test("PersonScreen order: reminders, then events, then memories", () => {
   assert.ok(screen.includes("vaultStore.personQuickView"));
 });
 
+test("safe area: App uses SafeAreaProvider and real insets, not RN SafeAreaView", () => {
+  // Expo SDK 58 enables edge-to-edge on Android, so content draws under
+  // the status bar and the system navigation bar unless the insets are
+  // applied. React Native's built-in SafeAreaView does not handle the
+  // Android navigation bar — that is what put the bottom tab bar under
+  // the system navigation, unreachable, on Jason's Pixel.
+  const pkg = JSON.parse(read("package.json"));
+  assert.ok(
+    pkg.dependencies["react-native-safe-area-context"],
+    "safe-area-context must be installed",
+  );
+  const app = read("App.tsx");
+  assert.ok(app.includes("SafeAreaProvider"), "App must wrap in SafeAreaProvider");
+  assert.ok(app.includes("useSafeAreaInsets"), "App must read the insets");
+  assert.ok(app.includes("insets.top"), "top inset must pad the content");
+  assert.ok(app.includes("insets.bottom"), "bottom inset must pad the tab bar");
+  assert.ok(
+    !app.includes("<SafeAreaView") &&
+      !/import[^;]*SafeAreaView[^;]*from "react-native"/.test(app),
+    "must not import or render RN's SafeAreaView — it ignores the Android nav bar",
+  );
+});
+
+test("screens are scrollable so bottom buttons stay reachable", () => {
+  // Home and Capture were plain Views: when their content was taller
+  // than the screen, the Save/Cancel buttons at the bottom could not
+  // be reached at all. All three screens scroll within the safe area.
+  for (const file of [
+    "src/screens/HomeScreen.tsx",
+    "src/screens/PersonScreen.tsx",
+    "src/screens/CaptureScreen.tsx",
+  ]) {
+    const screen = read(file);
+    assert.ok(screen.includes("<ScrollView"), `${file} must scroll`);
+    assert.ok(
+      screen.includes("contentContainerStyle"),
+      `${file} must pad its scroll content`,
+    );
+  }
+});
+
+test("Capture supports multi-person memories and events, single-person reminders", () => {
+  const store = read("src/lib/store.ts");
+  assert.ok(
+    store.includes("addMemoryForPeople"),
+    "store must save one memory linked to several people",
+  );
+  assert.ok(
+    store.includes("addEventForPeople"),
+    "store must save one event linked to several people",
+  );
+  // One shared node, not a copy per person.
+  assert.ok(
+    store.includes("One shared node, linked to each person"),
+    "shared memory must be one node with an edge per person",
+  );
+  const capture = read("src/screens/CaptureScreen.tsx");
+  assert.ok(capture.includes("selectedPersonIds"), "Capture must track several people");
+  assert.ok(
+    capture.includes("vaultStore.addMemoryForPeople"),
+    "memories must use the multi-person save",
+  );
+  assert.ok(
+    capture.includes("vaultStore.addEventForPeople"),
+    "events must use the multi-person save",
+  );
+  assert.ok(
+    capture.includes("vaultStore.addReminder(selectedPersonIds[0]"),
+    "reminders stay single-person",
+  );
+});
+
 test("Capture only confirms after the store write succeeds", () => {
   const capture = read("src/screens/CaptureScreen.tsx");
   const saveCall = Math.max(
-    capture.indexOf("vaultStore.addMemory"),
-    capture.indexOf("vaultStore.addEvent"),
+    capture.indexOf("vaultStore.addMemoryForPeople"),
+    capture.indexOf("vaultStore.addEventForPeople"),
     capture.indexOf("vaultStore.addReminder"),
   );
   const confirmed = capture.indexOf("setSaved(true)");
