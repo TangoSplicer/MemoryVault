@@ -25,12 +25,12 @@ export interface VaultNode {
   title: string;
   /** Free-text detail. For a Reminder this is the thing to remember. */
   note: string;
-  /** ISO date (YYYY-MM-DD) for events, and for reminders their due date; empty otherwise. */
+  /** ISO date (YYYY-MM-DD) stored internally for events, and for reminders their due date; empty otherwise. The user types and sees DD/MM/YYYY — see lib/dates. */
   date: string;
   /**
-   * Optional ISO date (YYYY-MM-DD) for when a memory, event or thing
+   * Optional ISO date (YYYY-MM-DD) stored internally for when a memory, event or thing
    * to remember actually happened. Blank by default — the user only
-   * fills it in when it matters. Distinct from `date`, which for an
+   * fills it in when it matters, typing DD/MM/YYYY. Distinct from `date`, which for an
    * event is when it happens (or is due).
    */
   happenedDate: string;

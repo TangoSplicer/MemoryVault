@@ -16,9 +16,9 @@
 import type { Edge, NodeKind, PersonQuickView, VaultNode } from "./types";
 
 export interface ItemOptions {
-  /** Optional date the item is due / happens, YYYY-MM-DD. */
+  /** Optional date the item is due / happens, ISO YYYY-MM-DD internally (the user types DD/MM/YYYY). */
   date?: string;
-  /** Optional date it actually happened, YYYY-MM-DD. */
+  /** Optional date it actually happened, ISO YYYY-MM-DD internally. */
   happenedDate?: string;
   /** Optional notification on `date`, off by default. */
   notify?: boolean;
@@ -29,11 +29,14 @@ function validDate(value: string): boolean {
 }
 
 function checkDates(date = "", happenedDate = ""): void {
+  // Dates arrive here as ISO YYYY-MM-DD (Capture converts the
+  // DD/MM/YYYY the user typed). The messages still speak the format
+  // the user sees, so a bad date tells him what to type.
   if (!validDate(date)) {
-    throw new Error("Use a date like 2027-01-02, or leave it blank.");
+    throw new Error("Use a date like 28/11/2026, or leave it blank.");
   }
   if (!validDate(happenedDate)) {
-    throw new Error("Use a happened date like 2027-01-02, or leave it blank.");
+    throw new Error("Use a happened date like 28/11/2026, or leave it blank.");
   }
 }
 
@@ -276,7 +279,9 @@ export class VaultStore {
    * Optional: a due date, an optional notification on that date, and
    * an optional happened date. The notification is a stored
    * preference shown in the app on the day (see `dueItems`) — it is
-   * not a scheduled system notification yet.
+   * not a scheduled system notification yet. A notification with no
+   * date is refused here in the store, not just in the UI, so no
+   * entry path can ever save a notification that can never fire.
    */
   addReminder(
     personId: string,
@@ -284,6 +289,11 @@ export class VaultStore {
     note = "",
     options: ItemOptions = {},
   ): string {
+    if (options.notify && (options.date ?? "") === "") {
+      throw new Error(
+        "Pick a date to be notified on, or switch the notification off.",
+      );
+    }
     return this.addLinked(
       personId,
       "reminder",
@@ -295,7 +305,7 @@ export class VaultStore {
     );
   }
 
-  /** A dated event for one or more people. Date must be YYYY-MM-DD when given. */
+  /** A dated event for one or more people. Date is ISO YYYY-MM-DD when given (Capture converts the DD/MM/YYYY the user typed). */
   addEventForPeople(
     personIds: string[],
     title: string,
@@ -303,6 +313,11 @@ export class VaultStore {
     note = "",
     options: ItemOptions = {},
   ): string {
+    if (options.notify && date === "") {
+      throw new Error(
+        "Pick a date to be notified on, or switch the notification off.",
+      );
+    }
     checkDates(date, options.happenedDate ?? "");
     return this.addLinkedToPeople(
       personIds,
@@ -315,7 +330,7 @@ export class VaultStore {
     );
   }
 
-  /** A dated event for a person. Date must be YYYY-MM-DD when given. */
+  /** A dated event for a person. Date is ISO YYYY-MM-DD when given. */
   addEvent(
     personId: string,
     title: string,
@@ -356,8 +371,10 @@ export class VaultStore {
   }
 
   /**
-   * Items to surface on a given date (YYYY-MM-DD): reminders and
+   * Items to surface on a given date (ISO YYYY-MM-DD): reminders and
    * events with notifications switched on whose date is that day.
+   * Callers pass the LOCAL today (see `todayISO` in lib/dates) — the
+   * old UTC date could be a different day from the phone's date.
    * This is the in-app reminder surface — the app shows these when
    * it is opened, because no system notification is scheduled yet.
    */
