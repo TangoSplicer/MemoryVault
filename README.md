@@ -10,16 +10,19 @@ people you actually need to remember things for:
 ```
 You
 ├── Home
-│   ├── Jen
+│   ├── A family member
 │   │   ├── Memories together
 │   │   ├── Events (birthdays, anniversaries)
-│   │   └── Things to remember for Jen
-│   ├── Emilia
-│   └── Jack
+│   │   └── Things to remember for them
+│   └── Another family member
 └── Work
     ├── People
     └── Projects
 ```
+
+The vault starts **empty** — no centre node, no people, no demo data.
+You set the centre node up yourself and add people yourself in the app.
+Nothing is ever pre-filled with names.
 
 Every person gets a **quick view** — one screen answering:
 *“What should I remember for this person?”*
@@ -53,18 +56,20 @@ Expo Go only supports the latest SDK.
 ```
 rust-core/     Rust graph core: nodes, relationships, person quick-view,
                protected-export manifest (placeholder — encryption lands next)
-mobile/        Expo app skeleton: Home graph placeholder, person quick-view
-               placeholder, capture placeholder
+mobile/        Expo app: Home (empty-vault setup), person quick-view,
+               capture saving through the in-memory store
+               (src/lib/store.ts mirrors the Rust graph model)
 .github/       Minimal CI: cargo test + fmt, mobile typecheck
 ```
 
 ## Features — planned, in order
 
-1. Person quick-view (first build target)
-2. Capture a memory / event / reminder, linked to a person
+1. Person quick-view ✅ — reminders first, then events, then memories; capture saves through the store and only confirms after the write succeeds
+2. Capture a memory / event / reminder, linked to a person ✅ (lands with the quick view)
 3. Centre-node graph: pinch zoom, focus mode, label modes
 4. Protected ZIP export, biometric gate, export history
 5. Work branch, alongside Home
+6. Multiple vaults — one app, several separate vaults (e.g. personal, then research or other uses), each with its own centre node and data. Planned for later; **not built yet**. The first vault is the personal one, set up by the user in the app.
 
 Deliberately **not** in this project: Common Lisp / Clojure / Mercury
 bridges, research / evidence-review tooling, knowledge-exchange features.
