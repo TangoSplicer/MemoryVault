@@ -46,6 +46,15 @@ test("package pins Expo SDK 58 / React Native 0.88", () => {
   assert.equal(pkg.dependencies["react-native"], "0.88.1");
 });
 
+test("entry point registers the root component", () => {
+  // The Metro entry must be Expo's AppEntry, which imports App and calls
+  // registerRootComponent. Pointing "main" at App.tsx directly builds a
+  // bundle that never registers anything, so the installed APK crashes
+  // on launch with "Application has not been registered".
+  const pkg = JSON.parse(read("package.json"));
+  assert.equal(pkg.main, "node_modules/expo/AppEntry.js");
+});
+
 test("vault starts empty: no pre-filled names anywhere in the app or docs", () => {
   // The user sets the centre node and people up himself. No real or demo
   // names may be seeded in code, docs, or test fixtures.
