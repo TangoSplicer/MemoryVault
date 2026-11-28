@@ -32,6 +32,7 @@ test("app entry and screens exist", () => {
     "src/lib/store.ts",
     "src/lib/types.ts",
     "src/lib/graph.ts",
+    "src/lib/dates.ts",
     "src/screens/HomeScreen.tsx",
     "src/screens/PersonScreen.tsx",
     "src/screens/CaptureScreen.tsx",
@@ -353,6 +354,66 @@ test("quick view capture: multi-select from a person's quick view, starting pers
     person.includes('onCapture(personId, "event")'),
     "quick view must open capture for an event",
   );
+});
+
+test("dates are DD/MM/YYYY for the user, ISO in the store, and Due today uses the local date", () => {
+  // The user types and sees 28/11/2026, never YYYY-MM-DD.
+  const dates = read("src/lib/dates.ts");
+  assert.ok(dates.includes("ukToISO"), "dates must convert DD/MM/YYYY to ISO");
+  assert.ok(dates.includes("isoToUK"), "dates must convert ISO back for display");
+  assert.ok(dates.includes("todayISO"), "today must come from the local date");
+  assert.ok(
+    dates.includes("getFullYear"),
+    "todayISO must build the date from local parts, not UTC",
+  );
+
+  const capture = read("src/screens/CaptureScreen.tsx");
+  assert.ok(capture.includes("ukToISO"), "Capture must convert typed dates to ISO");
+  assert.ok(
+    capture.includes("DD/MM/YYYY"),
+    "Capture must label dates DD/MM/YYYY, not YYYY-MM-DD",
+  );
+  assert.ok(
+    !capture.includes("YYYY-MM-DD"),
+    "no YYYY-MM-DD text may be shown to the user in Capture",
+  );
+  // The notification option was effectively invisible: Capture opens
+  // as Memory, which has no toggle and no date field, and nothing
+  // said so. A memory must now say so, and the toggle must be there
+  // for events and reminders from every entry path.
+  assert.ok(
+    capture.includes("Memories don"),
+    "a memory must explain it has no notification, and where to find one",
+  );
+  assert.ok(
+    capture.includes("Notify me on this date"),
+    "the notification toggle must be offered for events and reminders",
+  );
+
+  const home = read("src/screens/HomeScreen.tsx");
+  assert.ok(home.includes("todayISO"), "Home must use the local today");
+  assert.ok(
+    !home.includes("toISOString"),
+    "Home must not use the UTC date for Due today",
+  );
+
+  const store = read("src/lib/store.ts");
+  assert.ok(
+    store.includes("Pick a date to be notified on"),
+    "the store itself must refuse a notification with no date",
+  );
+
+  for (const file of [
+    "src/screens/PersonScreen.tsx",
+    "src/screens/GraphScreen.tsx",
+  ]) {
+    const screen = read(file);
+    assert.ok(screen.includes("isoToUK"), `${file} must show dates as DD/MM/YYYY`);
+    assert.ok(
+      screen.includes("Happened ${isoToUK"),
+      `${file} must show the happened date as DD/MM/YYYY`,
+    );
+  }
 });
 
 test("graph screen: pinch zoom, pan, reset, expandable filters, tap to open", () => {
