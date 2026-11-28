@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -53,8 +54,14 @@ export function HomeScreen({ onOpenPerson, onCapture, refresh }: Props) {
     }
   }
 
+  // Scrollable so nothing is unreachable when the content is taller
+  // than the screen: the top/bottom safe-area insets are applied by
+  // App, this just lets the content scroll within them.
   return (
-    <View style={styles.root}>
+    <ScrollView
+      style={styles.root}
+      contentContainerStyle={styles.content}
+    >
       <Text style={styles.title}>MemoryVault</Text>
 
       {centre ? (
@@ -154,7 +161,7 @@ export function HomeScreen({ onOpenPerson, onCapture, refresh }: Props) {
           {error}
         </Text>
       ) : null}
-    </View>
+    </ScrollView>
   );
 }
 
@@ -196,7 +203,8 @@ const styles = StyleSheet.create({
     minHeight: 44,
     padding: 12,
   },
-  root: { flex: 1, padding: 16 },
+  root: { flex: 1 },
+  content: { padding: 16, paddingBottom: 24 },
   section: { color: "#FFFFFF", fontSize: 14, fontWeight: "600", marginTop: 20 },
   subtitle: { color: "#9AA7BD", fontSize: 14 },
   title: { color: "#FFFFFF", fontSize: 28, fontWeight: "700" },

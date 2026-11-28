@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -19,15 +20,30 @@ import type { CaptureKind } from "../lib/types";
  * nothing. That was the old app's failure — a "Saved locally" alert
  * with nothing saved — and it must not happen here.
  *
+ * People: a memory or an event can belong to more than one person — a
+ * memory shared between family members is one memory, linked to each
+ * of them — so those kinds use a multi-select picker. A reminder is
+ * for one person only, so it stays single-select. The saved message
+ * only appears after every link has been written.
+ *
  * When opened from a person's quick view it is pre-targeted at that
  * person and kind. From Home ("+") the user picks the kind and the
  * person. If the vault has no people yet, it says so and saves nothing.
+ *
+ * Scrollable, so Save and Cancel stay reachable when the content is
+ * taller than the screen or the keyboard is up; the safe-area insets
+ * themselves are applied by App.
  */
 const KIND_LABELS: Record<CaptureKind, string> = {
   memory: "Memory",
   event: "Event",
   reminder: "Thing to remember",
 };
+
+function isMultiPerson(kind: CaptureKind): boolean {
+  // Memories and events can be shared; a reminder is for one person.
+  return kind === "memory" || kind === "event";
+}
 
 interface Props {
   personId?: string;
@@ -37,8 +53,8 @@ interface Props {
 
 export function CaptureScreen({ personId, kind, onDone }: Props) {
   const [captureKind, setCaptureKind] = useState<CaptureKind>(kind ?? "memory");
-  const [selectedPersonId, setSelectedPersonId] = useState<string | undefined>(
-    personId,
+  const [selectedPersonIds, setSelectedPersonIds] = useState<string[]>(
+    personId ? [personId] : [],
   );
   const [title, setTitle] = useState("");
   const [note, setNote] = useState("");
@@ -47,24 +63,42 @@ export function CaptureScreen({ personId, kind, onDone }: Props) {
   const [error, setError] = useState("");
 
   const people = vaultStore.people();
-  const selectedPerson = selectedPersonId
-    ? vaultStore.node(selectedPersonId)
-    : undefined;
+  const selectedPeople = selectedPersonIds
+    .map((id) => vaultStore.node(id))
+    .filter((n): n is NonNullable<typeof n> => n !== undefined);
+
+  function setKind(next: CaptureKind) {
+    setCaptureKind(next);
+    // A reminder is for one person: keep only the first selection.
+    if (!isMultiPerson(next) && selectedPersonIds.length > 1) {
+      setSelectedPersonIds(selectedPersonIds.slice(0, 1));
+    }
+  }
+
+  function togglePerson(id: string) {
+    if (isMultiPerson(captureKind)) {
+      setSelectedPersonIds((prev) =>
+        prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id],
+      );
+    } else {
+      setSelectedPersonIds([id]);
+    }
+  }
 
   function save() {
     setError("");
     try {
-      if (!selectedPersonId) {
+      if (selectedPersonIds.length === 0) {
         throw new Error("Choose a person first.");
       }
       if (captureKind === "memory") {
-        vaultStore.addMemory(selectedPersonId, title, note);
+        vaultStore.addMemoryForPeople(selectedPersonIds, title, note);
       } else if (captureKind === "event") {
-        vaultStore.addEvent(selectedPersonId, title, date, note);
+        vaultStore.addEventForPeople(selectedPersonIds, title, date, note);
       } else {
-        vaultStore.addReminder(selectedPersonId, title, note);
+        vaultStore.addReminder(selectedPersonIds[0], title, note);
       }
-      // Only reached if the store write succeeded.
+      // Only reached if every store write succeeded.
       setSaved(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not save that.");
@@ -73,10 +107,14 @@ export function CaptureScreen({ personId, kind, onDone }: Props) {
 
   if (saved) {
     return (
-      <View style={styles.root}>
+      <ScrollView
+        style={styles.root}
+        contentContainerStyle={styles.content}
+      >
         <Text style={styles.title}>Saved.</Text>
         <Text style={styles.body}>
-          {KIND_LABELS[captureKind]} saved for {selectedPerson?.title ?? "this person"}.
+          {KIND_LABELS[captureKind]} saved for{" "}
+          {selectedPeople.map((p) => p.title).join(", ") || "this person"}.
         </Text>
         <TouchableOpacity
           accessibilityLabel="Done"
@@ -86,12 +124,12 @@ export function CaptureScreen({ personId, kind, onDone }: Props) {
         >
           <Text style={styles.buttonText}>Done</Text>
         </TouchableOpacity>
-      </View>
+      </ScrollView>
     );
   }
 
   return (
-    <View style={styles.root}>
+    <ScrollView style={styles.root} contentContainerStyle={styles.content}>
       <Text style={styles.title}>Add {KIND_LABELS[captureKind].toLowerCase()}</Text>
 
       <View style={styles.kindRow}>
@@ -100,7 +138,7 @@ export function CaptureScreen({ personId, kind, onDone }: Props) {
             key={k}
             accessibilityLabel={`Add a ${KIND_LABELS[k].toLowerCase()}`}
             accessibilityRole="button"
-            onPress={() => setCaptureKind(k)}
+            onPress={() => setKind(k)}
             style={[
               styles.kindButton,
               captureKind === k ? styles.kindButtonActive : undefined,
@@ -118,24 +156,36 @@ export function CaptureScreen({ personId, kind, onDone }: Props) {
         </Text>
       ) : (
         <>
-          <Text style={styles.label}>For</Text>
+          <Text style={styles.label}>
+            {isMultiPerson(captureKind)
+              ? "For — tap to select more than one"
+              : "For"}
+          </Text>
           <View style={styles.kindRow}>
-            {people.map((person) => (
-              <TouchableOpacity
-                key={person.id}
-                accessibilityLabel={`Save for ${person.title}`}
-                accessibilityRole="button"
-                onPress={() => setSelectedPersonId(person.id)}
-                style={[
-                  styles.kindButton,
-                  selectedPersonId === person.id
-                    ? styles.kindButtonActive
-                    : undefined,
-                ]}
-              >
-                <Text style={styles.kindText}>{person.title}</Text>
-              </TouchableOpacity>
-            ))}
+            {people.map((person) => {
+              const selected = selectedPersonIds.includes(person.id);
+              return (
+                <TouchableOpacity
+                  key={person.id}
+                  accessibilityLabel={
+                    selected
+                      ? `${person.title}, selected`
+                      : `Save for ${person.title}`
+                  }
+                  accessibilityRole="button"
+                  onPress={() => togglePerson(person.id)}
+                  style={[
+                    styles.kindButton,
+                    selected ? styles.kindButtonActive : undefined,
+                  ]}
+                >
+                  <Text style={styles.kindText}>
+                    {selected && isMultiPerson(captureKind) ? "✓ " : ""}
+                    {person.title}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
           </View>
         </>
       )}
@@ -195,7 +245,7 @@ export function CaptureScreen({ personId, kind, onDone }: Props) {
       >
         <Text style={styles.cancelText}>Cancel</Text>
       </TouchableOpacity>
-    </View>
+    </ScrollView>
   );
 }
 
@@ -217,6 +267,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   cancelText: { color: "#9AA7BD", fontSize: 16 },
+  content: { padding: 16, paddingBottom: 24 },
   error: { color: "#FF9A9A", fontSize: 14, marginTop: 12 },
   input: {
     backgroundColor: "#10182A",
@@ -240,6 +291,6 @@ const styles = StyleSheet.create({
   kindRow: { flexDirection: "row", flexWrap: "wrap" },
   kindText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
   label: { color: "#FFFFFF", fontSize: 14, fontWeight: "600", marginTop: 20 },
-  root: { flex: 1, padding: 16 },
+  root: { flex: 1 },
   title: { color: "#FFFFFF", fontSize: 22, fontWeight: "700" },
 });

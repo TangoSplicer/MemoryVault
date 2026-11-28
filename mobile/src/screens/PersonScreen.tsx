@@ -73,7 +73,10 @@ export function PersonScreen({ personId, onBack, onCapture }: Props) {
 
   if (!view) {
     return (
-      <View style={styles.root}>
+      <ScrollView
+        style={styles.root}
+        contentContainerStyle={styles.content}
+      >
         <TouchableOpacity
           accessibilityLabel="Back to home"
           accessibilityRole="button"
@@ -86,14 +89,17 @@ export function PersonScreen({ personId, onBack, onCapture }: Props) {
         <Text style={styles.body}>
           Add them from Home first, then their quick view will show here.
         </Text>
-      </View>
+      </ScrollView>
     );
   }
 
   const { person, reminders, events, memories } = view;
 
   return (
-    <ScrollView style={styles.root}>
+    <ScrollView
+      style={styles.root}
+      contentContainerStyle={styles.content}
+    >
       <TouchableOpacity
         accessibilityLabel="Back to home"
         accessibilityRole="button"
@@ -161,7 +167,8 @@ const styles = StyleSheet.create({
     padding: 12,
   },
   itemTitle: { color: "#FFFFFF", fontSize: 16, fontWeight: "600" },
-  root: { flex: 1, padding: 16 },
+  root: { flex: 1 },
+  content: { padding: 16, paddingBottom: 24 },
   section: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
   sectionHeader: {
     alignItems: "center",
