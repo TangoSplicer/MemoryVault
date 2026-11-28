@@ -59,7 +59,8 @@ rust-core/     Rust graph core: nodes, relationships, person quick-view,
 mobile/        Expo app: Home (empty-vault setup), person quick-view,
                capture saving through the in-memory store
                (src/lib/store.ts mirrors the Rust graph model)
-.github/       Minimal CI: cargo test + fmt, mobile typecheck
+.github/       CI: cargo test + fmt, mobile typecheck, and an Android
+               release APK build (see "Getting the APK" below)
 ```
 
 ## Features — planned, in order
@@ -74,6 +75,22 @@ mobile/        Expo app: Home (empty-vault setup), person quick-view,
 Deliberately **not** in this project: Common Lisp / Clojure / Mercury
 bridges, research / evidence-review tooling, knowledge-exchange features.
 Those were part of the old project and are out of scope here.
+
+## Getting the APK
+
+Every push to `main` builds a release APK in CI (no EAS account or
+token needed — it runs `expo prebuild` and builds with Gradle, the
+same approach the old project used). To install it on a phone:
+
+1. Open the repo on GitHub → **Actions** tab → the latest **CI** run.
+2. Open the **Build Android release APK** job.
+3. Download the **memory-vault-release-apk** artifact at the bottom
+   of the run page, unzip it, and install `app-release.apk` on the
+   phone. Artifacts are kept for 30 days.
+
+You can also trigger a build manually from the Actions tab
+(CI → **Run workflow**). The APK is signed with the debug keystore,
+so it is for trying the app out, not for a store release.
 
 ## Developing
 
