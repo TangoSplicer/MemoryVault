@@ -25,8 +25,24 @@ export interface VaultNode {
   title: string;
   /** Free-text detail. For a Reminder this is the thing to remember. */
   note: string;
-  /** ISO date (YYYY-MM-DD) for events; empty otherwise. */
+  /** ISO date (YYYY-MM-DD) for events, and for reminders their due date; empty otherwise. */
   date: string;
+  /**
+   * Optional ISO date (YYYY-MM-DD) for when a memory, event or thing
+   * to remember actually happened. Blank by default — the user only
+   * fills it in when it matters. Distinct from `date`, which for an
+   * event is when it happens (or is due).
+   */
+  happenedDate: string;
+  /**
+   * Optional notification on `date`, off by default. Stored on the
+   * node; the app surfaces due items when it is opened (see
+   * `dueItems`). This is NOT a scheduled system notification yet —
+   * there is no notification library wired up and no persistence, so
+   * nothing can fire while the app is closed. Say so in the UI and
+   * docs; do not present it as a system alarm.
+   */
+  notify: boolean;
 }
 
 export interface Edge {

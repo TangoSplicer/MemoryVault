@@ -152,7 +152,11 @@ export interface PlacedNode {
  * angle; memories, events and reminders on a ring of radius 800
  * around their person's angle. Children are spread evenly, so nodes
  * do not sit in a clump or overlap for a reasonable number of nodes.
- * Nodes with no parent in the drawn set (orphans) go on an outer ring.
+ * A person in more than one area is placed once, at the average
+ * angle of their areas, with an edge drawn to each area — so they
+ * are reachable from both, instead of being drawn twice or hidden
+ * under one area only. Nodes with no parent in the drawn set
+ * (orphans) go on an outer ring.
  */
 export function layoutGraph(
   nodes: VaultNode[],
@@ -164,6 +168,11 @@ export function layoutGraph(
       .filter((e) => e.from === id)
       .map((e) => nodes.find((n) => n.id === e.to))
       .filter((n): n is VaultNode => n !== undefined);
+  const parentsOf = (id: string): VaultNode[] =>
+    edges
+      .filter((e) => e.to === id)
+      .map((e) => nodes.find((n) => n.id === e.from))
+      .filter((n): n is VaultNode => n !== undefined);
 
   const centre = nodes.find((n) => n.kind === "centre");
   if (centre) {
@@ -171,38 +180,67 @@ export function layoutGraph(
   }
 
   const branches = nodes.filter((n) => n.kind === "branch");
+  const branchAngle = new Map<string, number>();
   branches.forEach((branch, i) => {
     const angle = (2 * Math.PI * i) / Math.max(branches.length, 1) - Math.PI / 2;
+    branchAngle.set(branch.id, angle);
     const bx = Math.cos(angle) * 280;
     const by = Math.sin(angle) * 280;
     placed.set(branch.id, { node: branch, x: bx, y: by });
-
-    const people = childrenOf(branch.id).filter((n) => n.kind === "person");
-    people.forEach((person, j) => {
-      const spread = people.length > 1 ? 0.9 : 0;
-      const pAngle =
-        angle + (people.length > 1 ? (j / (people.length - 1) - 0.5) * spread : 0);
-      const px = Math.cos(pAngle) * 560;
-      const py = Math.sin(pAngle) * 560;
-      placed.set(person.id, { node: person, x: px, y: py });
-
-      const items = childrenOf(person.id);
-      items.forEach((item, k) => {
-        const itemSpread = items.length > 1 ? 0.5 : 0;
-        const iAngle =
-          pAngle +
-          (items.length > 1 ? (k / (items.length - 1) - 0.5) * itemSpread : 0);
-        placed.set(item.id, {
-          node: item,
-          x: Math.cos(iAngle) * 800,
-          y: Math.sin(iAngle) * 800,
-        });
-      });
-    });
   });
 
-  // People not under any area, and anything else not yet placed, go
-  // on an outer ring so they are still reachable, never hidden.
+  // People: one placement each, at the average angle of their areas
+  // (a person in one area sits at that area's angle; a person in
+  // two areas sits between them, with an edge to each).
+  const people = nodes.filter((n) => n.kind === "person");
+  const noAreaPeople = people.filter(
+    (p) => parentsOf(p.id).filter((n) => n.kind === "branch").length === 0,
+  );
+  for (const person of people) {
+    const areas = parentsOf(person.id).filter((n) => n.kind === "branch");
+    const angles = areas
+      .map((a) => branchAngle.get(a.id))
+      .filter((a): a is number => a !== undefined);
+    // Spread people sharing an area so they do not sit on top of
+    // each other: offset within ±0.45 rad around the area angle.
+    // People with no area are spread evenly around the ring instead.
+    const siblings = areas.length > 0
+      ? childrenOf(areas[0].id).filter((n) => n.kind === "person")
+      : [];
+    const indexInArea = siblings.findIndex((s) => s.id === person.id);
+    let pAngle: number;
+    if (angles.length === 0) {
+      const index = noAreaPeople.findIndex((p) => p.id === person.id);
+      pAngle =
+        (2 * Math.PI * index) / Math.max(noAreaPeople.length, 1) - Math.PI / 2;
+    } else {
+      const baseAngle = angles.reduce((sum, a) => sum + a, 0) / angles.length;
+      const spread =
+        siblings.length > 1
+          ? (indexInArea / (siblings.length - 1) - 0.5) * 0.9
+          : 0;
+      pAngle = baseAngle + spread;
+    }
+    const px = Math.cos(pAngle) * 560;
+    const py = Math.sin(pAngle) * 560;
+    placed.set(person.id, { node: person, x: px, y: py });
+
+    const items = childrenOf(person.id);
+    items.forEach((item, k) => {
+      const itemSpread = items.length > 1 ? 0.5 : 0;
+      const iAngle =
+        pAngle +
+        (items.length > 1 ? (k / (items.length - 1) - 0.5) * itemSpread : 0);
+      placed.set(item.id, {
+        node: item,
+        x: Math.cos(iAngle) * 800,
+        y: Math.sin(iAngle) * 800,
+      });
+    });
+  }
+
+  // Anything else not yet placed goes on an outer ring so it is
+  // still reachable, never hidden.
   const unplaced = nodes.filter((n) => !placed.has(n.id));
   unplaced.forEach((node, i) => {
     const angle =

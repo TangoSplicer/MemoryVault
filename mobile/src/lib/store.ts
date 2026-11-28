@@ -15,6 +15,28 @@
 
 import type { Edge, NodeKind, PersonQuickView, VaultNode } from "./types";
 
+export interface ItemOptions {
+  /** Optional date the item is due / happens, YYYY-MM-DD. */
+  date?: string;
+  /** Optional date it actually happened, YYYY-MM-DD. */
+  happenedDate?: string;
+  /** Optional notification on `date`, off by default. */
+  notify?: boolean;
+}
+
+function validDate(value: string): boolean {
+  return value === "" || /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
+function checkDates(date = "", happenedDate = ""): void {
+  if (!validDate(date)) {
+    throw new Error("Use a date like 2027-01-02, or leave it blank.");
+  }
+  if (!validDate(happenedDate)) {
+    throw new Error("Use a happened date like 2027-01-02, or leave it blank.");
+  }
+}
+
 function numericId(id: string): number {
   return Number(id.replace(/^n/, "")) || 0;
 }
@@ -34,14 +56,24 @@ export class VaultStore {
     title: string,
     note = "",
     date = "",
+    options: ItemOptions = {},
   ): string {
     const cleanTitle = title.trim();
     if (cleanTitle === "") {
       throw new Error("A title is needed before anything can be saved.");
     }
+    checkDates(date, options.happenedDate ?? "");
     this.nextId += 1;
     const id = `n${this.nextId}`;
-    this.nodes.set(id, { id, kind, title: cleanTitle, note, date });
+    this.nodes.set(id, {
+      id,
+      kind,
+      title: cleanTitle,
+      note,
+      date,
+      happenedDate: options.happenedDate ?? "",
+      notify: options.notify ?? false,
+    });
     return id;
   }
 
@@ -97,17 +129,27 @@ export class VaultStore {
       .sort((a, b) => numericId(a.id) - numericId(b.id));
   }
 
-  /** Add a person to the vault. No person is ever added automatically. */
-  addPerson(name: string, areaId?: string): string {
-    // Validate the area first, so a bad area never leaves an orphan.
-    if (areaId !== undefined) {
+  /**
+   * Add a person to the vault, under zero, one or several areas.
+   * A person can belong to more than one secondary node — e.g. under
+   * both Home and Work — so areas are a list, not a single id. The
+   * old single-area call still works: a plain string is treated as a
+   * one-area list, so existing single-area data is not lost.
+   * No person is ever added automatically.
+   */
+  addPerson(name: string, areaIds: string[] | string = []): string {
+    const ids = Array.isArray(areaIds) ? areaIds : areaIds === "" ? [] : [areaIds];
+    // Validate every area first, so a bad area never leaves an orphan.
+    // De-duplicate, keeping the order the user picked them in.
+    const uniqueIds = [...new Set(ids)];
+    for (const areaId of uniqueIds) {
       const area = this.nodes.get(areaId);
       if (!area || area.kind !== "branch") {
         throw new Error("That area is not in the vault.");
       }
     }
     const id = this.addNode("person", name);
-    if (areaId !== undefined) {
+    for (const areaId of uniqueIds) {
       this.addEdge(areaId, id, "has");
     }
     return id;
@@ -115,22 +157,44 @@ export class VaultStore {
 
   /** Add a person under a specific area. The area must exist. */
   addPersonUnder(areaId: string, name: string): string {
-    return this.addPerson(name, areaId);
+    return this.addPerson(name, [areaId]);
   }
 
-  /** People directly under an area. */
+  /** Add an existing person to another area. Returns false if already there. */
+  addPersonToArea(personId: string, areaId: string): boolean {
+    const person = this.nodes.get(personId);
+    const area = this.nodes.get(areaId);
+    if (!person || person.kind !== "person") {
+      throw new Error("That person is not in the vault.");
+    }
+    if (!area || area.kind !== "branch") {
+      throw new Error("That area is not in the vault.");
+    }
+    if (this.branchesOfPerson(personId).some((b) => b.id === areaId)) {
+      return false;
+    }
+    return this.addEdge(areaId, personId, "has");
+  }
+
+  /** People directly under an area. A person in two areas counts in both. */
   peopleInBranch(branchId: string): VaultNode[] {
     return this.childrenOf(branchId).filter((n) => n.kind === "person");
   }
 
-  /** The area a person belongs to, if any. */
-  branchOfPerson(personId: string): VaultNode | undefined {
+  /** Every area a person belongs to, in the order the areas were added. */
+  branchesOfPerson(personId: string): VaultNode[] {
+    const areas: VaultNode[] = [];
     for (const edge of this.edges) {
       if (edge.to !== personId) continue;
       const from = this.nodes.get(edge.from);
-      if (from && from.kind === "branch") return from;
+      if (from && from.kind === "branch") areas.push(from);
     }
-    return undefined;
+    return areas.sort((a, b) => numericId(a.id) - numericId(b.id));
+  }
+
+  /** The first area a person belongs to, if any. Kept for callers that only need one. */
+  branchOfPerson(personId: string): VaultNode | undefined {
+    return this.branchesOfPerson(personId)[0];
   }
 
   /** Every node in the vault — what the graph screen draws. */
@@ -167,12 +231,13 @@ export class VaultStore {
     note: string,
     date: string,
     label: string,
+    options: ItemOptions = {},
   ): string {
     const person = this.nodes.get(personId);
     if (!person || person.kind !== "person") {
       throw new Error("That person is not in the vault.");
     }
-    const id = this.addNode(kind, title, note, date);
+    const id = this.addNode(kind, title, note, date, options);
     this.addEdge(personId, id, label);
     return id;
   }
@@ -184,6 +249,7 @@ export class VaultStore {
     note: string,
     date: string,
     label: string,
+    options: ItemOptions = {},
   ): string {
     if (personIds.length === 0) {
       throw new Error("Choose a person first.");
@@ -198,16 +264,35 @@ export class VaultStore {
     }
     // One shared node, linked to each person — a memory between family
     // members is the same memory for all of them, not a copy each.
-    const id = this.addNode(kind, title, note, date);
+    const id = this.addNode(kind, title, note, date, options);
     for (const personId of personIds) {
       this.addEdge(personId, id, label);
     }
     return id;
   }
 
-  /** A thing to remember for a person. Reminders are for one person. */
-  addReminder(personId: string, title: string, note = ""): string {
-    return this.addLinked(personId, "reminder", title, note, "", "remember");
+  /**
+   * A thing to remember for a person. Reminders are for one person.
+   * Optional: a due date, an optional notification on that date, and
+   * an optional happened date. The notification is a stored
+   * preference shown in the app on the day (see `dueItems`) — it is
+   * not a scheduled system notification yet.
+   */
+  addReminder(
+    personId: string,
+    title: string,
+    note = "",
+    options: ItemOptions = {},
+  ): string {
+    return this.addLinked(
+      personId,
+      "reminder",
+      title,
+      note,
+      options.date ?? "",
+      "remember",
+      options,
+    );
   }
 
   /** A dated event for one or more people. Date must be YYYY-MM-DD when given. */
@@ -216,10 +301,9 @@ export class VaultStore {
     title: string,
     date = "",
     note = "",
+    options: ItemOptions = {},
   ): string {
-    if (date !== "" && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-      throw new Error("Use a date like 2027-01-02, or leave it blank.");
-    }
+    checkDates(date, options.happenedDate ?? "");
     return this.addLinkedToPeople(
       personIds,
       "event",
@@ -227,6 +311,7 @@ export class VaultStore {
       note,
       date,
       "has",
+      options,
     );
   }
 
@@ -236,8 +321,9 @@ export class VaultStore {
     title: string,
     date = "",
     note = "",
+    options: ItemOptions = {},
   ): string {
-    return this.addEventForPeople([personId], title, date, note);
+    return this.addEventForPeople([personId], title, date, note, options);
   }
 
   /** A memory shared with one or more people — one node, linked to each. */
@@ -245,13 +331,54 @@ export class VaultStore {
     personIds: string[],
     title: string,
     note = "",
+    options: ItemOptions = {},
   ): string {
-    return this.addLinkedToPeople(personIds, "memory", title, note, "", "has");
+    checkDates("", options.happenedDate ?? "");
+    return this.addLinkedToPeople(
+      personIds,
+      "memory",
+      title,
+      note,
+      "",
+      "has",
+      options,
+    );
   }
 
   /** A memory shared with a person. */
-  addMemory(personId: string, title: string, note = ""): string {
-    return this.addMemoryForPeople([personId], title, note);
+  addMemory(
+    personId: string,
+    title: string,
+    note = "",
+    options: ItemOptions = {},
+  ): string {
+    return this.addMemoryForPeople([personId], title, note, options);
+  }
+
+  /**
+   * Items to surface on a given date (YYYY-MM-DD): reminders and
+   * events with notifications switched on whose date is that day.
+   * This is the in-app reminder surface — the app shows these when
+   * it is opened, because no system notification is scheduled yet.
+   */
+  dueItems(onDate: string): { item: VaultNode; people: VaultNode[] }[] {
+    const out: { item: VaultNode; people: VaultNode[] }[] = [];
+    for (const node of this.nodes.values()) {
+      if (
+        (node.kind !== "reminder" && node.kind !== "event") ||
+        !node.notify ||
+        node.date === "" ||
+        node.date !== onDate
+      ) {
+        continue;
+      }
+      const people = this.allEdges()
+        .filter((e) => e.to === node.id)
+        .map((e) => this.nodes.get(e.from))
+        .filter((n): n is VaultNode => n !== undefined && n.kind === "person");
+      out.push({ item: node, people });
+    }
+    return out;
   }
 
   /**
