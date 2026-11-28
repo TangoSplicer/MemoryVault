@@ -6,17 +6,18 @@ import {
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
 import { CaptureScreen } from "./src/screens/CaptureScreen";
+import { GraphScreen } from "./src/screens/GraphScreen";
 import { HomeScreen } from "./src/screens/HomeScreen";
 import { PersonScreen } from "./src/screens/PersonScreen";
 import type { CaptureKind, Screen } from "./src/lib/types";
 
 /**
- * MemoryVault — three screens, no navigation library yet.
- * Home is the centre-node graph placeholder; tapping a person opens their
+ * MemoryVault — four screens, no navigation library yet.
+ * Home is setup and the person list; Graph is the explorable canvas
+ * (pinch zoom, pan, filters, reset); tapping a person opens their
  * quick view; "+" opens capture. The store is a singleton (see
  * src/lib/store.ts), so screens re-read it on every render; `tick`
  * forces a re-render after a write (adding a person, saving a capture).
- * Real graph rendering, pinch zoom, focus mode and label modes land next.
  *
  * Safe area: Expo SDK 58 enables edge-to-edge on Android, so content
  * draws under the status bar and the system navigation bar unless the
@@ -51,8 +52,15 @@ function Shell() {
       {screen.name === "home" && (
         <HomeScreen
           onOpenPerson={(personId) => setScreen({ name: "person", personId })}
+          onOpenGraph={() => setScreen({ name: "graph" })}
           onCapture={() => openCapture()}
           refresh={refresh}
+        />
+      )}
+      {screen.name === "graph" && (
+        <GraphScreen
+          onOpenPerson={(personId) => setScreen({ name: "person", personId })}
+          onOpenHome={() => setScreen({ name: "home" })}
         />
       )}
       {screen.name === "person" && (
@@ -85,6 +93,14 @@ function Shell() {
           style={styles.tabButton}
         >
           <Text style={styles.tabText}>Home</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          accessibilityLabel="Graph"
+          accessibilityRole="button"
+          onPress={() => setScreen({ name: "graph" })}
+          style={styles.tabButton}
+        >
+          <Text style={styles.tabText}>Graph</Text>
         </TouchableOpacity>
         <TouchableOpacity
           accessibilityLabel="Add a memory, event or reminder"
