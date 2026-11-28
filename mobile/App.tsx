@@ -44,8 +44,11 @@ function Shell() {
   const [, setTick] = useState(0);
   const refresh = () => setTick((t) => t + 1);
 
-  const openCapture = (personId?: string, kind?: CaptureKind) =>
-    setScreen({ name: "capture", personId, kind });
+  const openCapture = (
+    personId?: string,
+    kind?: CaptureKind,
+    forCentre?: boolean,
+  ) => setScreen({ name: "capture", personId, kind, forCentre });
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
@@ -53,7 +56,9 @@ function Shell() {
         <HomeScreen
           onOpenPerson={(personId) => setScreen({ name: "person", personId })}
           onOpenGraph={() => setScreen({ name: "graph" })}
-          onCapture={() => openCapture()}
+          onCapture={(kind, forCentre) =>
+            openCapture(undefined, kind, forCentre)
+          }
           refresh={refresh}
         />
       )}
@@ -74,6 +79,7 @@ function Shell() {
         <CaptureScreen
           personId={screen.personId}
           kind={screen.kind}
+          forCentre={screen.forCentre}
           onDone={() => {
             refresh();
             setScreen({ name: "home" });
