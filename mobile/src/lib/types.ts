@@ -52,5 +52,6 @@ export interface PersonSummary {
 
 export type Screen =
   | { name: "home" }
+  | { name: "graph" }
   | { name: "person"; personId: string }
   | { name: "capture"; personId?: string; kind?: CaptureKind };

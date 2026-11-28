@@ -74,9 +74,75 @@ export class VaultStore {
     return this.addNode("centre", name);
   }
 
+  /**
+   * Add a secondary node — an area of life, e.g. Work or Home — under
+   * the centre node. Areas are never pre-filled; the user adds them
+   * himself, choosing from suggestions or typing his own. The centre
+   * node must exist first.
+   */
+  addBranch(name: string): string {
+    const centre = this.centre();
+    if (!centre) {
+      throw new Error("Set up your centre node first.");
+    }
+    const id = this.addNode("branch", name);
+    this.addEdge(centre.id, id, "has");
+    return id;
+  }
+
+  /** Every area (branch) in the vault, in the order added. */
+  branches(): VaultNode[] {
+    return [...this.nodes.values()]
+      .filter((n) => n.kind === "branch")
+      .sort((a, b) => numericId(a.id) - numericId(b.id));
+  }
+
   /** Add a person to the vault. No person is ever added automatically. */
-  addPerson(name: string): string {
-    return this.addNode("person", name);
+  addPerson(name: string, areaId?: string): string {
+    // Validate the area first, so a bad area never leaves an orphan.
+    if (areaId !== undefined) {
+      const area = this.nodes.get(areaId);
+      if (!area || area.kind !== "branch") {
+        throw new Error("That area is not in the vault.");
+      }
+    }
+    const id = this.addNode("person", name);
+    if (areaId !== undefined) {
+      this.addEdge(areaId, id, "has");
+    }
+    return id;
+  }
+
+  /** Add a person under a specific area. The area must exist. */
+  addPersonUnder(areaId: string, name: string): string {
+    return this.addPerson(name, areaId);
+  }
+
+  /** People directly under an area. */
+  peopleInBranch(branchId: string): VaultNode[] {
+    return this.childrenOf(branchId).filter((n) => n.kind === "person");
+  }
+
+  /** The area a person belongs to, if any. */
+  branchOfPerson(personId: string): VaultNode | undefined {
+    for (const edge of this.edges) {
+      if (edge.to !== personId) continue;
+      const from = this.nodes.get(edge.from);
+      if (from && from.kind === "branch") return from;
+    }
+    return undefined;
+  }
+
+  /** Every node in the vault — what the graph screen draws. */
+  allNodes(): VaultNode[] {
+    return [...this.nodes.values()].sort(
+      (a, b) => numericId(a.id) - numericId(b.id),
+    );
+  }
+
+  /** Every edge in the vault — what the graph screen draws. */
+  allEdges(): Edge[] {
+    return [...this.edges];
   }
 
   /** Every person in the vault, in the order they were added. */
