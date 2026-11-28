@@ -69,9 +69,10 @@ mobile/        Expo app: Home (empty-vault setup, areas of life), person
 
 1. Person quick-view ✅ — reminders first, then events, then memories; capture saves through the store and only confirms after the write succeeds
 2. Capture a memory / event / reminder, linked to a person ✅ (lands with the quick view)
-3. Centre-node graph ✅ — separate Graph screen: pinch zoom (0.3×–4.5×), drag to pan, Reset returns to the central node, filters by area / person / kind behind one expandable Filter button (collapsed by default), tap a person node to open their quick view, Focus centres a selected node, full/short label modes. Areas of life (secondary nodes) are added by the user — Work and Home offered as suggestions, never pre-added — and people sit under an area.
-4. Protected ZIP export, biometric gate, export history
-5. Multiple vaults — one app, several separate vaults (e.g. personal, then research or other uses), each with its own centre node and data. Planned for later; **not built yet**. The first vault is the personal one, set up by the user in the app.
+3. Centre-node graph ✅ — separate Graph screen: pinch zoom (0.3×–4.5×), drag to pan, Reset returns to the central node, filters by area / person / kind behind one expandable Filter button (collapsed by default), tap a person node to open their quick view, Focus centres a selected node, full/short label modes. Areas of life (secondary nodes) are added by the user — Work and Home offered as suggestions, never pre-added — and a person can sit under more than one area (e.g. Home and Work): the graph places them between their areas, with an edge to each, and each area counts them. The Areas section on Home is collapsed by default — one compact row of chips — so it is not a long list to scroll past.
+4. Optional dates and notifications ✅ — a memory, event or thing to remember can carry an optional happened date (when it actually happened, blank by default, shown in the quick view and graph detail). Reminders and events can carry an optional notification on their date, off by default. Honest limit: the notification is a stored preference surfaced in the app on the day (a "Due today" section on Home) — it is **not** a scheduled system notification yet, so nothing pops up while the app is closed. System notifications need a notification library and persistence, which are not built yet.
+5. Protected ZIP export, biometric gate, export history
+6. Multiple vaults — one app, several separate vaults (e.g. personal, then research or other uses), each with its own centre node and data. Planned for later; **not built yet**. The first vault is the personal one, set up by the user in the app.
 
 Deliberately **not** in this project: Common Lisp / Clojure / Mercury
 bridges, research / evidence-review tooling, knowledge-exchange features.
@@ -97,6 +98,13 @@ same approach the old project used). To install it on a phone:
 You can also trigger a build manually from the Actions tab
 (CI → **Run workflow**). The APK is signed with the debug keystore,
 so it is for trying the app out, not for a store release.
+
+Note on CI failures: GitHub web uploads commit per folder, so one
+logical change can land as several commits. An intermediate commit
+can be an incomplete state — e.g. App.tsx importing GraphScreen
+before GraphScreen.tsx landed — and its CI run fails, while the
+final commit builds fine. A red run on an intermediate commit is
+not, on its own, a bug in the code; check the latest commit on main.
 
 ## Developing
 
