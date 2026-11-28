@@ -1,0 +1,89 @@
+# MemoryVault
+
+A local-first memory vault. You are the centre node.
+
+## The idea
+
+Most notes apps are a flat list. MemoryVault is a small graph, built around
+people you actually need to remember things for:
+
+```
+You
+├── Home
+│   ├── Jen
+│   │   ├── Memories together
+│   │   ├── Events (birthdays, anniversaries)
+│   │   └── Things to remember for Jen
+│   ├── Emilia
+│   └── Jack
+└── Work
+    ├── People
+    └── Projects
+```
+
+Every person gets a **quick view** — one screen answering:
+*“What should I remember for this person?”*
+Key dates, things to remember, recent memories together, and upcoming events.
+
+## Principles
+
+- **Local-first.** Your memories live on your device. No account, no cloud
+  sync required.
+- **Small on purpose.** This is a fresh start, not a port of an old project.
+  If a feature does not help you remember something about a person, it does
+  not belong here.
+- **Protected by default.** Exports are protected ZIP archives, gated by
+  biometrics / device passcode. A lost passphrase cannot be recovered — the
+  app never stores it.
+
+## Stack
+
+| Part | Technology |
+|---|---|
+| Graph core, export | Rust (`rust-core/`) — no other languages, no FFI bridges |
+| Mobile app | Expo SDK 58 / React Native 0.88.1 / React 19.3.0 / TypeScript (`mobile/`) |
+
+Versions checked 28 November 2026: Expo SDK 58 is the current stable SDK
+(React Native 0.88.1, React 19.3.0); Rust 1.100.1 is the current stable
+toolchain. The scaffold deliberately uses SDK 58, not an older SDK, because
+Expo Go only supports the latest SDK.
+
+## Layout
+
+```
+rust-core/     Rust graph core: nodes, relationships, person quick-view,
+               protected-export manifest (placeholder — encryption lands next)
+mobile/        Expo app skeleton: Home graph placeholder, person quick-view
+               placeholder, capture placeholder
+.github/       Minimal CI: cargo test + fmt, mobile typecheck
+```
+
+## Features — planned, in order
+
+1. Person quick-view (first build target)
+2. Capture a memory / event / reminder, linked to a person
+3. Centre-node graph: pinch zoom, focus mode, label modes
+4. Protected ZIP export, biometric gate, export history
+5. Work branch, alongside Home
+
+Deliberately **not** in this project: Common Lisp / Clojure / Mercury
+bridges, research / evidence-review tooling, knowledge-exchange features.
+Those were part of the old project and are out of scope here.
+
+## Developing
+
+```bash
+# Rust core
+cd rust-core
+cargo test
+
+# Mobile app
+cd mobile
+npm install
+npx expo start
+npx tsc --noEmit
+```
+
+## Licence
+
+MIT — see [LICENSE](LICENSE).
