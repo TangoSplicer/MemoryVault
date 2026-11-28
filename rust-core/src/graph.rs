@@ -242,6 +242,26 @@ mod tests {
     }
 
     #[test]
+    fn shared_memory_appears_in_each_persons_quick_view() {
+        // A memory between family members is one node, linked to each
+        // person — the Rust model already supports that, and the mobile
+        // store mirrors it (addMemoryForPeople).
+        let (mut g, _, sam) = example_vault();
+        let alex2 = g.add_node(NodeKind::Person, "Riley");
+        let memory =
+            g.add_full_node(Node::new("", NodeKind::Memory, "A day out").with_note("Together."));
+        g.add_edge(&sam, &memory, "has");
+        g.add_edge(&alex2, &memory, "has");
+        assert_eq!(g.node_count(), 7);
+        let sam_view = g.person_quick_view(&sam).expect("person exists");
+        let riley_view = g.person_quick_view(&alex2).expect("person exists");
+        assert_eq!(sam_view.memories.len(), 1);
+        assert_eq!(riley_view.memories.len(), 1);
+        assert_eq!(sam_view.memories[0].id, memory);
+        assert_eq!(riley_view.memories[0].id, memory);
+    }
+
+    #[test]
     fn edge_to_missing_node_is_dropped() {
         let mut g = Graph::new();
         let me = g.add_node(NodeKind::Centre, "Alex");
