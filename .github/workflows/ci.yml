@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust:
+    name: Rust core
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100"
+          components: rustfmt
+      - name: Format check
+        run: cargo fmt --check --manifest-path rust-core/Cargo.toml
+      - name: Tests
+        run: cargo test --manifest-path rust-core/Cargo.toml
+
+  mobile:
+    name: Mobile typecheck and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - name: Install
+        run: npm ci
+        working-directory: mobile
+      - name: Typecheck
+        run: npx tsc --noEmit
+        working-directory: mobile
+      - name: Tests
+        run: npm test
+        working-directory: mobile
