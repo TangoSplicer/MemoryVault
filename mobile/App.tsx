@@ -1,6 +1,10 @@
 import { StatusBar } from "expo-status-bar";
 import { useState } from "react";
-import { SafeAreaView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import {
+  SafeAreaProvider,
+  useSafeAreaInsets,
+} from "react-native-safe-area-context";
 import { CaptureScreen } from "./src/screens/CaptureScreen";
 import { HomeScreen } from "./src/screens/HomeScreen";
 import { PersonScreen } from "./src/screens/PersonScreen";
@@ -13,8 +17,28 @@ import type { CaptureKind, Screen } from "./src/lib/types";
  * src/lib/store.ts), so screens re-read it on every render; `tick`
  * forces a re-render after a write (adding a person, saving a capture).
  * Real graph rendering, pinch zoom, focus mode and label modes land next.
+ *
+ * Safe area: Expo SDK 58 enables edge-to-edge on Android, so content
+ * draws under the status bar and the system navigation bar unless the
+ * insets are applied. React Native's built-in SafeAreaView does not
+ * handle the Android navigation bar, so the app uses
+ * react-native-safe-area-context instead: the top inset pads the
+ * content, and the bottom inset pads the tab bar, so no button is ever
+ * under the system navigation bar and no content is under the
+ * notification bar. Every screen sits inside this layout, so they all
+ * get the insets — no screen applies them itself.
  */
 export default function App() {
+  return (
+    <SafeAreaProvider>
+      <StatusBar style="light" />
+      <Shell />
+    </SafeAreaProvider>
+  );
+}
+
+function Shell() {
+  const insets = useSafeAreaInsets();
   const [screen, setScreen] = useState<Screen>({ name: "home" });
   const [, setTick] = useState(0);
   const refresh = () => setTick((t) => t + 1);
@@ -23,8 +47,7 @@ export default function App() {
     setScreen({ name: "capture", personId, kind });
 
   return (
-    <SafeAreaView style={styles.root}>
-      <StatusBar style="light" />
+    <View style={[styles.root, { paddingTop: insets.top }]}>
       {screen.name === "home" && (
         <HomeScreen
           onOpenPerson={(personId) => setScreen({ name: "person", personId })}
@@ -49,7 +72,12 @@ export default function App() {
           }}
         />
       )}
-      <View style={styles.tabBar}>
+      <View
+        style={[
+          styles.tabBar,
+          { paddingBottom: Math.max(insets.bottom, 12) },
+        ]}
+      >
         <TouchableOpacity
           accessibilityLabel="Home"
           accessibilityRole="button"
@@ -67,7 +95,7 @@ export default function App() {
           <Text style={styles.tabText}>+</Text>
         </TouchableOpacity>
       </View>
-    </SafeAreaView>
+    </View>
   );
 }
 
