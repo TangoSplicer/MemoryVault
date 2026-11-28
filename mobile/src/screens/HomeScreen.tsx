@@ -8,8 +8,21 @@ import {
   View,
 } from "react-native";
 import { vaultStore } from "../lib/store";
-import { todayISO } from "../lib/dates";
+import { isoToUK, todayISO } from "../lib/dates";
 import { AREA_SUGGESTIONS } from "../lib/graph";
+import type { CaptureKind, VaultNode } from "../lib/types";
+
+/** Detail line for an item: note / date, happened date, notify flag. */
+function centreItemDetail(item: VaultNode, base: string): string {
+  const parts = [base].filter((p) => p !== "");
+  if (item.happenedDate !== "") {
+    parts.push(`Happened ${isoToUK(item.happenedDate)}`);
+  }
+  if (item.notify && item.date !== "") {
+    parts.push(`Notify on ${isoToUK(item.date)}`);
+  }
+  return parts.join(" · ");
+}
 
 /**
  * Home — centre-node setup, areas of life, people, and the way into
@@ -23,7 +36,8 @@ import { AREA_SUGGESTIONS } from "../lib/graph";
 interface Props {
   onOpenPerson: (personId: string) => void;
   onOpenGraph: () => void;
-  onCapture: () => void;
+  /** kind + whether it is for the centre node ("Just for me"). */
+  onCapture: (kind?: CaptureKind, forCentre?: boolean) => void;
   refresh: () => void;
 }
 
@@ -48,6 +62,12 @@ export function HomeScreen({
   const centre = vaultStore.centre();
   const branches = vaultStore.branches();
   const people = vaultStore.people();
+  // Your own items — memories, events and things to remember
+  // attached directly to the centre node, with no person attached.
+  // Grouped and ordered like a person quick view: things to
+  // remember first, then upcoming events date-sorted, then recent
+  // memories newest first (see centreQuickView in the store).
+  const centreView = centre ? vaultStore.centreQuickView() : undefined;
   // Items with notifications switched on, due today. This is the
   // in-app reminder surface — shown when the app is opened. System
   // notifications are not wired up yet (see the note in the section).
@@ -209,12 +229,15 @@ export function HomeScreen({
           {dueToday.length > 0 ? (
             <>
               <Text style={styles.section}>Due today — reminders</Text>
-              {dueToday.map(({ item, people: itemPeople }) => (
+              {dueToday.map(({ item, people: itemPeople, centre: forCentre }) => (
                 <View key={item.id} style={styles.personRow}>
                   <Text style={styles.personName}>{item.title}</Text>
                   <Text style={styles.personLine}>
                     {item.kind === "event" ? "Event" : "Thing to remember"} ·{" "}
-                    {itemPeople.map((p) => p.title).join(", ")}
+                    {[
+                      ...(forCentre ? ["Just for me"] : []),
+                      ...itemPeople.map((p) => p.title),
+                    ].join(", ")}
                   </Text>
                 </View>
               ))}
@@ -223,6 +246,101 @@ export function HomeScreen({
                 notifications are not wired up yet — nothing will pop up
                 while the app is closed.
               </Text>
+            </>
+          ) : null}
+
+          {centreView ? (
+            <>
+              <Text style={styles.section}>Just for me</Text>
+              <Text style={styles.body}>
+                Memories, events and things to remember attached directly
+                to you as the centre node — no person attached.
+              </Text>
+
+              <View style={styles.sectionHeaderRow}>
+                <Text style={styles.section}>Things to remember</Text>
+                <TouchableOpacity
+                  accessibilityLabel="Add a thing to remember just for me"
+                  accessibilityRole="button"
+                  onPress={() => onCapture("reminder", true)}
+                  style={styles.addButton}
+                >
+                  <Text style={styles.addButtonText}>+ Add</Text>
+                </TouchableOpacity>
+              </View>
+              {centreView.reminders.length === 0 ? (
+                <Text style={styles.body}>
+                  Nothing to remember just for you yet.
+                </Text>
+              ) : (
+                centreView.reminders.map((item) => (
+                  <View key={item.id} style={styles.personRow}>
+                    <Text style={styles.personName}>{item.title}</Text>
+                    <Text style={styles.personLine}>
+                      {centreItemDetail(
+                        item,
+                        [
+                          item.note,
+                          item.date !== "" ? `Due ${isoToUK(item.date)}` : "",
+                        ]
+                          .filter((p) => p !== "")
+                          .join(" · "),
+                      )}
+                    </Text>
+                  </View>
+                ))
+              )}
+
+              <View style={styles.sectionHeaderRow}>
+                <Text style={styles.section}>Upcoming events</Text>
+                <TouchableOpacity
+                  accessibilityLabel="Add an event just for me"
+                  accessibilityRole="button"
+                  onPress={() => onCapture("event", true)}
+                  style={styles.addButton}
+                >
+                  <Text style={styles.addButtonText}>+ Add</Text>
+                </TouchableOpacity>
+              </View>
+              {centreView.events.length === 0 ? (
+                <Text style={styles.body}>No events just for you yet.</Text>
+              ) : (
+                centreView.events.map((item) => (
+                  <View key={item.id} style={styles.personRow}>
+                    <Text style={styles.personName}>{item.title}</Text>
+                    <Text style={styles.personLine}>
+                      {centreItemDetail(
+                        item,
+                        item.date !== "" ? isoToUK(item.date) : "No date yet",
+                      )}
+                    </Text>
+                  </View>
+                ))
+              )}
+
+              <View style={styles.sectionHeaderRow}>
+                <Text style={styles.section}>Recent memories</Text>
+                <TouchableOpacity
+                  accessibilityLabel="Add a memory just for me"
+                  accessibilityRole="button"
+                  onPress={() => onCapture("memory", true)}
+                  style={styles.addButton}
+                >
+                  <Text style={styles.addButtonText}>+ Add</Text>
+                </TouchableOpacity>
+              </View>
+              {centreView.memories.length === 0 ? (
+                <Text style={styles.body}>No memories just for you yet.</Text>
+              ) : (
+                centreView.memories.map((item) => (
+                  <View key={item.id} style={styles.personRow}>
+                    <Text style={styles.personName}>{item.title}</Text>
+                    <Text style={styles.personLine}>
+                      {centreItemDetail(item, item.note)}
+                    </Text>
+                  </View>
+                ))
+              )}
             </>
           ) : null}
         </>
@@ -347,7 +465,7 @@ export function HomeScreen({
           <TouchableOpacity
             accessibilityLabel="Add a memory, event or reminder"
             accessibilityRole="button"
-            onPress={onCapture}
+            onPress={() => onCapture()}
             style={styles.captureButton}
           >
             <Text style={styles.captureText}>+ Add a memory</Text>
@@ -365,6 +483,14 @@ export function HomeScreen({
 }
 
 const styles = StyleSheet.create({
+  addButton: {
+    backgroundColor: "#2A4A7F",
+    borderRadius: 12,
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 12,
+  },
+  addButtonText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
   body: { color: "#9AA7BD", fontSize: 14, marginTop: 4 },
   captureButton: {
     alignItems: "center",
@@ -408,6 +534,12 @@ const styles = StyleSheet.create({
     padding: 12,
   },
   sectionHeader: { marginTop: 20, minHeight: 44, justifyContent: "center" },
+  sectionHeaderRow: {
+    alignItems: "center",
+    flexDirection: "row",
+    justifyContent: "space-between",
+    marginTop: 20,
+  },
   root: { flex: 1 },
   content: { padding: 16, paddingBottom: 24 },
   section: { color: "#FFFFFF", fontSize: 14, fontWeight: "600", marginTop: 20 },

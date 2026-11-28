@@ -164,7 +164,10 @@ export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
   const placedById = new Map(placed.map((p) => [p.node.id, p]));
   const selected = selectedId ? vaultStore.node(selectedId) : undefined;
   const activeCount =
-    filters.areas.length + filters.persons.length + filters.kinds.length;
+    filters.areas.length +
+    filters.persons.length +
+    filters.kinds.length +
+    (filters.justForMe ? 1 : 0);
 
   function resetView() {
     setScale(1);
@@ -199,7 +202,8 @@ export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
   function nodeDetail(node: VaultNode): string {
     if (node.kind === "centre") {
       const areaCount = branches.length;
-      return `${areaCount} ${areaCount === 1 ? "area" : "areas"} · ${people.length} ${people.length === 1 ? "person" : "people"}`;
+      const justForMe = vaultStore.centreItems().length;
+      return `${areaCount} ${areaCount === 1 ? "area" : "areas"} · ${people.length} ${people.length === 1 ? "person" : "people"} · ${justForMe} just for me`;
     }
     if (node.kind === "branch") {
       const count = vaultStore.peopleInBranch(node.id).length;
@@ -363,8 +367,7 @@ export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
             </View>
           )}
 
-          <Text style={styles.filterHeading}>Kind</Text>
-          <View style={styles.chipRow}>
+          <Text style={styles.filterHeading}>Kind</Text>          <View style={styles.chipRow}>
             {KIND_FILTERS.map((kind) => {
               const on = filters.kinds.includes(kind);
               return (
@@ -389,6 +392,27 @@ export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
                 </TouchableOpacity>
               );
             })}
+          </View>
+
+          <Text style={styles.filterHeading}>Mine</Text>
+          <View style={styles.chipRow}>
+            <TouchableOpacity
+              accessibilityLabel={
+                filters.justForMe
+                  ? "Just for me, filter on"
+                  : "Filter to just for me, items on the centre node"
+              }
+              accessibilityRole="button"
+              onPress={() =>
+                setFilters((f) => ({ ...f, justForMe: !f.justForMe }))
+              }
+              style={[styles.chip, filters.justForMe ? styles.chipOn : undefined]}
+            >
+              <Text style={styles.chipText}>
+                {filters.justForMe ? "✓ " : ""}
+                Just for me
+              </Text>
+            </TouchableOpacity>
           </View>
 
           <Text style={styles.filterHeading}>Labels</Text>

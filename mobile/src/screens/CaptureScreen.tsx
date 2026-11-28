@@ -16,7 +16,7 @@ import type { CaptureKind } from "../lib/types";
  * through the vault store.
  *
  * The rule this screen exists to keep: it only reports "Saved" after the
- * store write has actually succeeded. If the write throws (no person
+ * store write has actually succeeded. If the write throws (no one
  * chosen, empty title, bad date), it shows the error and confirms
  * nothing. That was the old app's failure — a "Saved locally" alert
  * with nothing saved — and it must not happen here.
@@ -27,9 +27,17 @@ import type { CaptureKind } from "../lib/types";
  * for one person only, so it stays single-select. The saved message
  * only appears after every link has been written.
  *
+ * "Just for me": a memory, event or thing to remember can also be
+ * saved with no person at all, attached directly to the centre node.
+ * The picker offers a "Just for me" chip first; for memories and
+ * events it can be combined with people (one shared item, linked to
+ * the centre node and to each selected person), while a reminder is
+ * single-owner — either Just for me, or one person.
+ *
  * When opened from a person's quick view it is pre-targeted at that
- * person and kind. From Home ("+") the user picks the kind and the
- * person. If the vault has no people yet, it says so and saves nothing.
+ * person and kind. From Home ("+") the user picks the kind and who
+ * it is for. If the vault has no people yet, it says so — but Just
+ * for me still works, so something can be saved anyway.
  *
  * Scrollable, so Save and Cancel stay reachable when the content is
  * taller than the screen or the keyboard is up; the safe-area insets
@@ -49,14 +57,18 @@ function isMultiPerson(kind: CaptureKind): boolean {
 interface Props {
   personId?: string;
   kind?: CaptureKind;
+  /** Opened from the centre node's own "Just for me" section. */
+  forCentre?: boolean;
   onDone: () => void;
 }
 
-export function CaptureScreen({ personId, kind, onDone }: Props) {
+export function CaptureScreen({ personId, kind, forCentre, onDone }: Props) {
   const [captureKind, setCaptureKind] = useState<CaptureKind>(kind ?? "memory");
   const [selectedPersonIds, setSelectedPersonIds] = useState<string[]>(
     personId ? [personId] : [],
   );
+  // "Just for me" — attached directly to the centre node, no person.
+  const [centreSelected, setCentreSelected] = useState(forCentre ?? false);
   const [title, setTitle] = useState("");
   const [note, setNote] = useState("");
   const [date, setDate] = useState("");
@@ -78,8 +90,24 @@ export function CaptureScreen({ personId, kind, onDone }: Props) {
   function setKind(next: CaptureKind) {
     setCaptureKind(next);
     // A reminder is for one person: keep only the first selection.
-    if (!isMultiPerson(next) && selectedPersonIds.length > 1) {
-      setSelectedPersonIds(selectedPersonIds.slice(0, 1));
+    // It is single-owner, so Just for me and a person cannot both
+    // be picked for it — keep whichever was picked first.
+    if (!isMultiPerson(next)) {
+      if (centreSelected) {
+        setSelectedPersonIds([]);
+      } else if (selectedPersonIds.length > 1) {
+        setSelectedPersonIds(selectedPersonIds.slice(0, 1));
+      }
+    }
+  }
+
+  function toggleCentre() {
+    if (isMultiPerson(captureKind)) {
+      setCentreSelected((prev) => !prev);
+    } else {
+      // A reminder is single-owner: Just for me replaces any person.
+      setCentreSelected((prev) => !prev);
+      if (!centreSelected) setSelectedPersonIds([]);
     }
   }
 
@@ -89,6 +117,8 @@ export function CaptureScreen({ personId, kind, onDone }: Props) {
         prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id],
       );
     } else {
+      // A reminder is single-owner: a person replaces Just for me.
+      setCentreSelected(false);
       setSelectedPersonIds([id]);
     }
   }
@@ -96,8 +126,9 @@ export function CaptureScreen({ personId, kind, onDone }: Props) {
   function save() {
     setError("");
     try {
-      if (selectedPersonIds.length === 0) {
-        throw new Error("Choose a person first.");
+      const hasOwner = centreSelected || selectedPersonIds.length > 0;
+      if (!hasOwner) {
+        throw new Error("Choose who this is for — Just for me, or a person.");
       }
       // Dates are typed DD/MM/YYYY (e.g. 28/11/2026) and converted
       // to ISO for the store here — a bad date throws a plain-words
@@ -113,11 +144,39 @@ export function CaptureScreen({ personId, kind, onDone }: Props) {
         );
       }
       if (captureKind === "memory") {
-        vaultStore.addMemoryForPeople(selectedPersonIds, title, note, {
-          happenedDate: isoHappened,
-        });
+        if (centreSelected && selectedPersonIds.length > 0) {
+          vaultStore.addMemoryForCentreAndPeople(selectedPersonIds, title, note, {
+            happenedDate: isoHappened,
+          });
+        } else if (centreSelected) {
+          vaultStore.addMemoryForCentre(title, note, {
+            happenedDate: isoHappened,
+          });
+        } else {
+          vaultStore.addMemoryForPeople(selectedPersonIds, title, note, {
+            happenedDate: isoHappened,
+          });
+        }
       } else if (captureKind === "event") {
-        vaultStore.addEventForPeople(selectedPersonIds, title, isoDate, note, {
+        if (centreSelected && selectedPersonIds.length > 0) {
+          vaultStore.addEventForCentreAndPeople(selectedPersonIds, title, isoDate, note, {
+            happenedDate: isoHappened,
+            notify,
+          });
+        } else if (centreSelected) {
+          vaultStore.addEventForCentre(title, isoDate, note, {
+            happenedDate: isoHappened,
+            notify,
+          });
+        } else {
+          vaultStore.addEventForPeople(selectedPersonIds, title, isoDate, note, {
+            happenedDate: isoHappened,
+            notify,
+          });
+        }
+      } else if (centreSelected) {
+        vaultStore.addReminderForCentre(title, note, {
+          date: isoDate,
           happenedDate: isoHappened,
           notify,
         });
@@ -135,6 +194,13 @@ export function CaptureScreen({ personId, kind, onDone }: Props) {
     }
   }
 
+  const savedFor =
+    centreSelected && selectedPersonIds.length > 0
+      ? `Just for me and ${selectedPeople.map((p) => p.title).join(", ")}`
+      : centreSelected
+        ? "Just for me"
+        : selectedPeople.map((p) => p.title).join(", ") || "this person";
+
   if (saved) {
     return (
       <ScrollView
@@ -143,8 +209,7 @@ export function CaptureScreen({ personId, kind, onDone }: Props) {
       >
         <Text style={styles.title}>Saved.</Text>
         <Text style={styles.body}>
-          {KIND_LABELS[captureKind]} saved for{" "}
-          {selectedPeople.map((p) => p.title).join(", ") || "this person"}.
+          {KIND_LABELS[captureKind]} saved for {savedFor}.
         </Text>
         <TouchableOpacity
           accessibilityLabel="Done"
@@ -182,52 +247,81 @@ export function CaptureScreen({ personId, kind, onDone }: Props) {
 
       {people.length === 0 ? (
         <Text style={styles.body}>
-          Your vault has no people yet. Add a person from Home first, then
-          you can save memories, events and things to remember for them.
+          Your vault has no people yet. You can still save this just for
+          you, or add a person from Home first.
         </Text>
-      ) : (
-        <>
-          <Text style={styles.label}>
-            {isMultiPerson(captureKind)
-              ? `For — ${selectedPersonIds.length} selected, tap to add more people`
-              : "For"}
+      ) : null}
+      <Text style={styles.label}>
+        {isMultiPerson(captureKind)
+          ? `For — ${selectedPersonIds.length + (centreSelected ? 1 : 0)} selected, tap to add more people`
+          : "For"}
+      </Text>
+      {isMultiPerson(captureKind) && personId ? (
+        <Text style={styles.body}>
+          Started from this person&apos;s quick view — tap other people
+          below to include them too. The saved{" "}
+          {captureKind === "event" ? "event" : "memory"} will appear for
+          everyone selected.
+        </Text>
+      ) : null}
+      {forCentre ? (
+        <Text style={styles.body}>
+          Started from your own “Just for me” list — this is saved for
+          you, with no person attached, unless you tap a person below
+          to include them too.
+        </Text>
+      ) : null}
+      <View style={styles.kindRow}>
+        <TouchableOpacity
+          accessibilityLabel={
+            centreSelected
+              ? "Just for me, selected"
+              : "Save just for me, on the centre node"
+          }
+          accessibilityRole="button"
+          onPress={toggleCentre}
+          style={[
+            styles.kindButton,
+            centreSelected ? styles.kindButtonActive : undefined,
+          ]}
+        >
+          <Text style={styles.kindText}>
+            {centreSelected ? "✓ " : ""}Just for me
           </Text>
-          {isMultiPerson(captureKind) && personId ? (
-            <Text style={styles.body}>
-              Started from this person&apos;s quick view — tap other people
-              below to include them too. The saved{" "}
-              {captureKind === "event" ? "event" : "memory"} will appear for
-              everyone selected.
-            </Text>
-          ) : null}
-          <View style={styles.kindRow}>
-            {people.map((person) => {
-              const selected = selectedPersonIds.includes(person.id);
-              return (
-                <TouchableOpacity
-                  key={person.id}
-                  accessibilityLabel={
-                    selected
-                      ? `${person.title}, selected`
-                      : `Save for ${person.title}`
-                  }
-                  accessibilityRole="button"
-                  onPress={() => togglePerson(person.id)}
-                  style={[
-                    styles.kindButton,
-                    selected ? styles.kindButtonActive : undefined,
-                  ]}
-                >
-                  <Text style={styles.kindText}>
-                    {selected && isMultiPerson(captureKind) ? "✓ " : ""}
-                    {person.title}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-        </>
-      )}
+        </TouchableOpacity>
+        {people.map((person) => {
+          const selected = selectedPersonIds.includes(person.id);
+          return (
+            <TouchableOpacity
+              key={person.id}
+              accessibilityLabel={
+                selected
+                  ? `${person.title}, selected`
+                  : `Save for ${person.title}`
+              }
+              accessibilityRole="button"
+              onPress={() => togglePerson(person.id)}
+              style={[
+                styles.kindButton,
+                selected ? styles.kindButtonActive : undefined,
+              ]}
+            >
+              <Text style={styles.kindText}>
+                {selected && isMultiPerson(captureKind) ? "✓ " : ""}
+                {person.title}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+      {captureKind === "reminder" && (centreSelected || selectedPersonIds.length > 0) ? (
+        <Text style={styles.body}>
+          A thing to remember has one owner —{" "}
+          {centreSelected
+            ? "just you."
+            : `just ${selectedPeople.map((p) => p.title).join(", ")}.`}
+        </Text>
+      ) : null}
 
       <TextInput
         accessibilityLabel="Title"
