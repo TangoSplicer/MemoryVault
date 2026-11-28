@@ -14,7 +14,7 @@ pub enum NodeKind {
     Centre,
     /// A branch, e.g. Home or Work.
     Branch,
-    /// A person, e.g. Jen, Emilia, Jack.
+    /// A person, e.g. a family member.
     Person,
     /// A memory shared with a person.
     Memory,
@@ -29,7 +29,7 @@ pub enum NodeKind {
 pub struct Node {
     pub id: String,
     pub kind: NodeKind,
-    /// Display title, e.g. "Jen" or "Jen's birthday".
+    /// Display title, e.g. a person's name or "Birthday".
     pub title: String,
     /// Free-text detail. For a Reminder this is the thing to remember.
     pub note: String,
@@ -59,7 +59,7 @@ impl Node {
     }
 }
 
-/// A directed relationship: `from` → `to`, e.g. Home → Jen, Jen → a memory.
+/// A directed relationship: `from` → `to`, e.g. Home → a person, a person → a memory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edge {
     pub from: String,
@@ -197,22 +197,24 @@ mod tests {
     use super::*;
 
     fn example_vault() -> (Graph, String, String) {
+        // Generic test fixture only — the vault itself starts empty and
+        // no real names are ever pre-filled anywhere in this project.
         let mut g = Graph::new();
-        let me = g.add_node(NodeKind::Centre, "Jason");
+        let me = g.add_node(NodeKind::Centre, "Alex");
         let home = g.add_node(NodeKind::Branch, "Home");
         g.add_edge(&me, &home, "has");
-        let jen = g.add_node(NodeKind::Person, "Jen");
-        g.add_edge(&home, &jen, "has");
+        let sam = g.add_node(NodeKind::Person, "Sam");
+        g.add_edge(&home, &sam, "has");
         let birthday = g.add_full_node(
-            Node::new("", NodeKind::Event, "Jen's birthday").with_date("2027-01-02"),
+            Node::new("", NodeKind::Event, "Sam's birthday").with_date("2027-03-14"),
         );
-        g.add_edge(&jen, &birthday, "has");
+        g.add_edge(&sam, &birthday, "has");
         let reminder = g.add_full_node(
-            Node::new("", NodeKind::Reminder, "Phone at bedtime")
-                .with_note("Jen's go-to at bedtime is her phone."),
+            Node::new("", NodeKind::Reminder, "Prefers a phone call")
+                .with_note("Sam would rather talk than text."),
         );
-        g.add_edge(&jen, &reminder, "remember");
-        (g, me, jen)
+        g.add_edge(&sam, &reminder, "remember");
+        (g, me, sam)
     }
 
     #[test]
@@ -225,12 +227,12 @@ mod tests {
 
     #[test]
     fn person_quick_view_groups_memories_events_reminders() {
-        let (g, _, jen) = example_vault();
-        let view = g.person_quick_view(&jen).expect("person exists");
+        let (g, _, sam) = example_vault();
+        let view = g.person_quick_view(&sam).expect("person exists");
         assert_eq!(view.reminders.len(), 1);
         assert_eq!(view.events.len(), 1);
-        assert_eq!(view.events[0].date, "2027-01-02");
-        assert!(view.summary().contains("Jen"));
+        assert_eq!(view.events[0].date, "2027-03-14");
+        assert!(view.summary().contains("Sam"));
     }
 
     #[test]
@@ -242,7 +244,7 @@ mod tests {
     #[test]
     fn edge_to_missing_node_is_dropped() {
         let mut g = Graph::new();
-        let me = g.add_node(NodeKind::Centre, "Jason");
+        let me = g.add_node(NodeKind::Centre, "Alex");
         assert!(!g.add_edge(&me, "n999", "has"));
         assert_eq!(g.children_of(&me).len(), 0);
     }
