@@ -1,0 +1,13 @@
+[package]
+name = "memory-vault-core"
+version = "0.1.0"
+edition = "2021"
+description = "Local-first memory vault graph core: people, memories, events and reminders, centred on one person"
+license = "MIT"
+
+[lib]
+name = "memory_vault_core"
+path = "src/lib.rs"
+
+[profile.release]
+lto = true
