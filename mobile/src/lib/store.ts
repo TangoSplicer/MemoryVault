@@ -111,9 +111,57 @@ export class VaultStore {
     return id;
   }
 
-  /** A thing to remember for a person. */
+  private addLinkedToPeople(
+    personIds: string[],
+    kind: NodeKind,
+    title: string,
+    note: string,
+    date: string,
+    label: string,
+  ): string {
+    if (personIds.length === 0) {
+      throw new Error("Choose a person first.");
+    }
+    // Validate every person before writing anything, so a bad id can
+    // never leave a half-saved node behind.
+    for (const personId of personIds) {
+      const person = this.nodes.get(personId);
+      if (!person || person.kind !== "person") {
+        throw new Error("That person is not in the vault.");
+      }
+    }
+    // One shared node, linked to each person — a memory between family
+    // members is the same memory for all of them, not a copy each.
+    const id = this.addNode(kind, title, note, date);
+    for (const personId of personIds) {
+      this.addEdge(personId, id, label);
+    }
+    return id;
+  }
+
+  /** A thing to remember for a person. Reminders are for one person. */
   addReminder(personId: string, title: string, note = ""): string {
     return this.addLinked(personId, "reminder", title, note, "", "remember");
+  }
+
+  /** A dated event for one or more people. Date must be YYYY-MM-DD when given. */
+  addEventForPeople(
+    personIds: string[],
+    title: string,
+    date = "",
+    note = "",
+  ): string {
+    if (date !== "" && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      throw new Error("Use a date like 2027-01-02, or leave it blank.");
+    }
+    return this.addLinkedToPeople(
+      personIds,
+      "event",
+      title,
+      note,
+      date,
+      "has",
+    );
   }
 
   /** A dated event for a person. Date must be YYYY-MM-DD when given. */
@@ -123,15 +171,21 @@ export class VaultStore {
     date = "",
     note = "",
   ): string {
-    if (date !== "" && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-      throw new Error("Use a date like 2027-01-02, or leave it blank.");
-    }
-    return this.addLinked(personId, "event", title, note, date, "has");
+    return this.addEventForPeople([personId], title, date, note);
+  }
+
+  /** A memory shared with one or more people — one node, linked to each. */
+  addMemoryForPeople(
+    personIds: string[],
+    title: string,
+    note = "",
+  ): string {
+    return this.addLinkedToPeople(personIds, "memory", title, note, "", "has");
   }
 
   /** A memory shared with a person. */
   addMemory(personId: string, title: string, note = ""): string {
-    return this.addLinked(personId, "memory", title, note, "", "has");
+    return this.addMemoryForPeople([personId], title, note);
   }
 
   /**
