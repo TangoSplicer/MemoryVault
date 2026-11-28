@@ -1,21 +1,99 @@
-import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import { vaultStore } from "../lib/store";
+import type { CaptureKind, VaultNode } from "../lib/types";
 
 /**
- * Person quick-view — placeholder.
+ * Person quick-view — the real screen.
  *
- * This is the first real build target. It will show, for one person:
- * things to remember, upcoming events (with dates), and recent memories
- * together — driven by `Graph::person_quick_view` in rust-core.
- * Until then it shows the shape of the screen, with no invented data.
+ * One screen answering: "what should I remember for this person?"
+ * In order, because reminders are the point of the vault:
+ *   1. Things to remember
+ *   2. Upcoming events, with dates
+ *   3. Recent memories together
+ *
+ * Everything comes from the vault store. The vault starts empty and no
+ * person is ever pre-filled, so every section has an empty state that
+ * invites adding something — never fake data.
  */
 interface Props {
   personId: string;
   onBack: () => void;
+  onCapture: (personId: string, kind: CaptureKind) => void;
 }
 
-export function PersonScreen({ personId, onBack }: Props) {
+function Section({
+  title,
+  items,
+  emptyText,
+  addLabel,
+  onAdd,
+  renderItem,
+}: {
+  title: string;
+  items: VaultNode[];
+  emptyText: string;
+  addLabel: string;
+  onAdd: () => void;
+  renderItem: (item: VaultNode) => { title: string; detail: string };
+}) {
   return (
-    <View style={styles.root}>
+    <View>
+      <View style={styles.sectionHeader}>
+        <Text style={styles.section}>{title}</Text>
+        <TouchableOpacity
+          accessibilityLabel={addLabel}
+          accessibilityRole="button"
+          onPress={onAdd}
+          style={styles.addButton}
+        >
+          <Text style={styles.addButtonText}>+ Add</Text>
+        </TouchableOpacity>
+      </View>
+      {items.length === 0 ? (
+        <Text style={styles.body}>{emptyText}</Text>
+      ) : (
+        items.map((item) => {
+          const { title: itemTitle, detail } = renderItem(item);
+          return (
+            <View key={item.id} style={styles.itemRow}>
+              <Text style={styles.itemTitle}>{itemTitle}</Text>
+              {detail !== "" ? (
+                <Text style={styles.itemDetail}>{detail}</Text>
+              ) : null}
+            </View>
+          );
+        })
+      )}
+    </View>
+  );
+}
+
+export function PersonScreen({ personId, onBack, onCapture }: Props) {
+  const view = vaultStore.personQuickView(personId);
+
+  if (!view) {
+    return (
+      <View style={styles.root}>
+        <TouchableOpacity
+          accessibilityLabel="Back to home"
+          accessibilityRole="button"
+          onPress={onBack}
+          style={styles.backButton}
+        >
+          <Text style={styles.backText}>‹ Back</Text>
+        </TouchableOpacity>
+        <Text style={styles.title}>That person isn&apos;t in your vault yet.</Text>
+        <Text style={styles.body}>
+          Add them from Home first, then their quick view will show here.
+        </Text>
+      </View>
+    );
+  }
+
+  const { person, reminders, events, memories } = view;
+
+  return (
+    <ScrollView style={styles.root}>
       <TouchableOpacity
         accessibilityLabel="Back to home"
         accessibilityRole="button"
@@ -25,29 +103,71 @@ export function PersonScreen({ personId, onBack }: Props) {
         <Text style={styles.backText}>‹ Back</Text>
       </TouchableOpacity>
 
-      <Text style={styles.title}>What should I remember for {personId}?</Text>
-      <Text style={styles.body}>
-        Quick view lands first: reminders, next events, and recent memories
-        for this person, in one screen.
+      <Text style={styles.title}>
+        What should I remember for {person.title}?
       </Text>
+      <Text style={styles.body}>{vaultStore.quickLine(personId)}</Text>
 
-      <Text style={styles.section}>Things to remember</Text>
-      <Text style={styles.body}>Nothing saved yet.</Text>
+      <Section
+        title="Things to remember"
+        items={reminders}
+        emptyText="Nothing to remember for this person yet. Add the first thing — a preference, a detail, something not to forget."
+        addLabel={`Add a thing to remember for ${person.title}`}
+        onAdd={() => onCapture(personId, "reminder")}
+        renderItem={(item) => ({ title: item.title, detail: item.note })}
+      />
 
-      <Text style={styles.section}>Upcoming events</Text>
-      <Text style={styles.body}>Nothing saved yet.</Text>
+      <Section
+        title="Upcoming events"
+        items={events}
+        emptyText="No events saved yet. Add a birthday, anniversary or visit, with its date."
+        addLabel={`Add an event for ${person.title}`}
+        onAdd={() => onCapture(personId, "event")}
+        renderItem={(item) => ({
+          title: item.title,
+          detail: item.date !== "" ? item.date : "No date yet",
+        })}
+      />
 
-      <Text style={styles.section}>Recent memories together</Text>
-      <Text style={styles.body}>Nothing saved yet.</Text>
-    </View>
+      <Section
+        title="Recent memories together"
+        items={memories}
+        emptyText="No memories together yet. Add the first one — something you did, or a moment worth keeping."
+        addLabel={`Add a memory with ${person.title}`}
+        onAdd={() => onCapture(personId, "memory")}
+        renderItem={(item) => ({ title: item.title, detail: item.note })}
+      />
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
+  addButton: {
+    backgroundColor: "#2A4A7F",
+    borderRadius: 12,
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 12,
+  },
+  addButtonText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
   backButton: { minHeight: 44, justifyContent: "center" },
   backText: { color: "#9AA7BD", fontSize: 16 },
   body: { color: "#9AA7BD", fontSize: 14, marginTop: 4 },
+  itemDetail: { color: "#9AA7BD", fontSize: 13, marginTop: 2 },
+  itemRow: {
+    backgroundColor: "#10182A",
+    borderRadius: 12,
+    marginTop: 8,
+    padding: 12,
+  },
+  itemTitle: { color: "#FFFFFF", fontSize: 16, fontWeight: "600" },
   root: { flex: 1, padding: 16 },
-  section: { color: "#FFFFFF", fontSize: 14, fontWeight: "600", marginTop: 20 },
+  section: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
+  sectionHeader: {
+    alignItems: "center",
+    flexDirection: "row",
+    justifyContent: "space-between",
+    marginTop: 20,
+  },
   title: { color: "#FFFFFF", fontSize: 22, fontWeight: "700" },
 });
