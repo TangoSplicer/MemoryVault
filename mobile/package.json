@@ -18,7 +18,7 @@
     "check": "tsc --noEmit",
     "ios": "expo run:ios",
     "start": "expo start",
-    "test": "node --test test/smoke.test.mjs",
+    "test": "node --test test/*.test.mjs",
     "web": "expo start --web"
   },
   "version": "0.1.0"
