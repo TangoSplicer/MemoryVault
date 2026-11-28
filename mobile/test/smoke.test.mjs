@@ -216,6 +216,145 @@ test("secondary nodes: areas are added by the user, never pre-filled", () => {
   assert.ok(home.includes("onOpenGraph"), "Home must open the graph");
 });
 
+test("person in more than one area: multi-area store, graph and picker", () => {
+  const store = read("src/lib/store.ts");
+  assert.ok(
+    store.includes("addPerson(name: string, areaIds"),
+    "addPerson must take a list of areas, not one area id",
+  );
+  assert.ok(store.includes("branchesOfPerson("), "a person must list all its areas");
+  assert.ok(
+    store.includes("addPersonToArea("),
+    "an existing person must be addable to another area",
+  );
+  assert.ok(
+    store.includes("A person can belong to more than one secondary node"),
+    "multi-area must be a stated store rule",
+  );
+  // A person in two areas counts in both.
+  assert.ok(
+    store.includes("A person in two areas counts in both"),
+    "area counts must include multi-area people in each area",
+  );
+
+  const home = read("src/screens/HomeScreen.tsx");
+  assert.ok(home.includes("personAreaIds"), "Home must track several areas per person");
+  assert.ok(
+    home.includes("Under which areas? (optional — tap more than one)"),
+    "the area picker on person creation must be multi-select",
+  );
+  assert.ok(home.includes("togglePersonArea"), "area chips must toggle, not replace");
+  assert.ok(home.includes("branchesOfPerson"), "people list must show all their areas");
+
+  const lib = read("src/lib/graph.ts");
+  assert.ok(
+    lib.includes("average"),
+    "the layout must place a multi-area person at the average angle of their areas",
+  );
+  assert.ok(
+    lib.includes("edge drawn to each area"),
+    "a multi-area person must stay connected to every area",
+  );
+
+  const graph = read("src/screens/GraphScreen.tsx");
+  assert.ok(
+    graph.includes("branchesOfPerson"),
+    "graph detail must show all of a person's areas",
+  );
+});
+
+test("areas section is collapsed by default, not a long list to scroll past", () => {
+  const home = read("src/screens/HomeScreen.tsx");
+  assert.ok(home.includes("areasOpen"), "Areas section must be expandable");
+  assert.ok(
+    home.includes("const [areasOpen, setAreasOpen] = useState(false)"),
+    "Areas section must start collapsed",
+  );
+  assert.ok(
+    home.includes("Areas of life ("),
+    "the collapsed heading must show how many areas there are",
+  );
+  assert.ok(
+    home.includes("one compact row of area chips"),
+    "collapsed areas must be a compact chip row, not rows to scroll past",
+  );
+});
+
+test("optional happened date and optional notification on the date", () => {
+  const types = read("src/lib/types.ts");
+  assert.ok(types.includes("happenedDate"), "nodes must carry an optional happened date");
+  assert.ok(types.includes("notify"), "nodes must carry an optional notification preference");
+
+  const store = read("src/lib/store.ts");
+  assert.ok(store.includes("dueItems("), "store must surface items due on a date");
+  assert.ok(
+    store.includes("not a scheduled system notification yet"),
+    "the store must be honest that no system notification fires yet",
+  );
+  assert.ok(store.includes("ItemOptions"), "item creation must take date options");
+
+  const capture = read("src/screens/CaptureScreen.tsx");
+  assert.ok(
+    capture.includes("When did it happen?"),
+    "Capture must offer an optional happened date",
+  );
+  assert.ok(
+    capture.includes("Notify me on this date"),
+    "Capture must offer an optional notification on the date",
+  );
+  assert.ok(
+    capture.includes("not a system notification yet"),
+    "Capture must say the notification is in-app only for now",
+  );
+  assert.ok(
+    capture.includes("Pick a date to be notified on"),
+    "a notification with no date must be refused, not silently saved",
+  );
+
+  const home = read("src/screens/HomeScreen.tsx");
+  assert.ok(home.includes("Due today"), "Home must show items due today");
+  assert.ok(
+    home.includes("System\n                notifications are not wired up yet"),
+    "Home must say system notifications are not wired up yet",
+  );
+
+  const person = read("src/screens/PersonScreen.tsx");
+  assert.ok(person.includes("happenedDate"), "quick view must show the happened date");
+  assert.ok(person.includes("Notify on"), "quick view must show the notification flag");
+});
+
+test("quick view capture: multi-select from a person's quick view, starting person pre-selected", () => {
+  const capture = read("src/screens/CaptureScreen.tsx");
+  // The picker was already multi-select for memories/events, but the
+  // quick-view entry point must make that obvious and keep the
+  // starting person selected while other people can be added.
+  assert.ok(
+    capture.includes("tap to add more people"),
+    "the picker must say more people can be added",
+  );
+  assert.ok(
+    capture.includes("Started from this person"),
+    "a quick-view capture must say other people can be included too",
+  );
+  assert.ok(
+    capture.includes("selectedPersonIds"),
+    "Capture must track several people",
+  );
+  assert.ok(
+    capture.includes("personId ? [personId] : []"),
+    "the quick-view person must start selected",
+  );
+  const person = read("src/screens/PersonScreen.tsx");
+  assert.ok(
+    person.includes('onCapture(personId, "memory")'),
+    "quick view must open capture for a memory",
+  );
+  assert.ok(
+    person.includes('onCapture(personId, "event")'),
+    "quick view must open capture for an event",
+  );
+});
+
 test("graph screen: pinch zoom, pan, reset, expandable filters, tap to open", () => {
   const graph = read("src/screens/GraphScreen.tsx");
   assert.ok(graph.includes("PanResponder"), "graph must handle pinch and pan gestures");
