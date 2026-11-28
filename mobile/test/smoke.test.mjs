@@ -31,9 +31,11 @@ test("app entry and screens exist", () => {
     "package.json",
     "src/lib/store.ts",
     "src/lib/types.ts",
+    "src/lib/graph.ts",
     "src/screens/HomeScreen.tsx",
     "src/screens/PersonScreen.tsx",
     "src/screens/CaptureScreen.tsx",
+    "src/screens/GraphScreen.tsx",
   ]) {
     const text = read(file);
     assert.ok(text.length > 0, file);
@@ -178,4 +180,84 @@ test("Capture only confirms after the store write succeeds", () => {
   const confirmed = capture.indexOf("setSaved(true)");
   assert.ok(saveCall > 0 && confirmed > saveCall, "saved only after write");
   assert.ok(capture.includes("catch"), "write failures are caught, not confirmed");
+});
+
+test("secondary nodes: areas are added by the user, never pre-filled", () => {
+  const store = read("src/lib/store.ts");
+  assert.ok(store.includes("addBranch("), "store must add areas");
+  assert.ok(store.includes("branches()"), "store must list areas");
+  assert.ok(
+    store.includes("addPersonUnder("),
+    "store must add a person under an area",
+  );
+  assert.ok(store.includes("peopleInBranch("), "areas must list their people");
+  assert.ok(store.includes("branchOfPerson("), "a person must know its area");
+  assert.ok(store.includes("allNodes()"), "graph must read all nodes");
+  assert.ok(store.includes("allEdges()"), "graph must read all edges");
+  // No area is ever added at module scope.
+  const afterClass = store.slice(store.indexOf("export const vaultStore"));
+  assert.ok(!afterClass.includes("addBranch("), "no seeded areas");
+  assert.ok(!afterClass.includes("addCentre("), "no seeded centre");
+
+  const graph = read("src/lib/graph.ts");
+  // Suggestions are offered, not added: Work and Home must be in the
+  // suggestion list, and the list must not be used to seed the store.
+  assert.ok(graph.includes('"Work"'), "Work must be an area suggestion");
+  assert.ok(graph.includes('"Home"'), "Home must be an area suggestion");
+  assert.ok(graph.includes("AREA_SUGGESTIONS"), "suggestions must be a named list");
+  assert.ok(!store.includes("AREA_SUGGESTIONS"), "suggestions must not seed the store");
+
+  const home = read("src/screens/HomeScreen.tsx");
+  assert.ok(home.includes("Add area"), "Home must let the user add an area");
+  assert.ok(
+    home.includes("Suggestions — tap to fill in"),
+    "suggestions must only fill the input, never add",
+  );
+  assert.ok(home.includes("onOpenGraph"), "Home must open the graph");
+});
+
+test("graph screen: pinch zoom, pan, reset, expandable filters, tap to open", () => {
+  const graph = read("src/screens/GraphScreen.tsx");
+  assert.ok(graph.includes("PanResponder"), "graph must handle pinch and pan gestures");
+  assert.ok(graph.includes("clampZoom"), "zoom must be clamped");
+  assert.ok(graph.includes("Reset"), "graph must have a Reset button");
+  assert.ok(graph.includes("resetView"), "Reset must return to the central node");
+  assert.ok(graph.includes("zoomBy"), "graph must have zoom in/out controls");
+  // Filters collapsed by default, behind one Filter button.
+  assert.ok(graph.includes("filtersOpen"), "filters must be expandable");
+  assert.ok(
+    graph.includes("useState(false)"),
+    "filter list must start collapsed",
+  );
+  assert.ok(graph.includes("Filter"), "graph must have a Filter button");
+  assert.ok(graph.includes("Area"), "filters must cover areas");
+  assert.ok(graph.includes("Person"), "filters must cover people");
+  assert.ok(graph.includes("Kind"), "filters must cover node kinds");
+  assert.ok(graph.includes("Clear"), "filters must be clearable");
+  assert.ok(graph.includes("Focus"), "graph must offer focus on a node");
+  assert.ok(
+    graph.includes("onOpenPerson"),
+    "tapping a person node must open their quick view",
+  );
+  assert.ok(graph.includes("layoutGraph"), "graph must use the deterministic layout");
+  assert.ok(graph.includes("applyFilters"), "graph must apply the filters");
+
+  const lib = read("src/lib/graph.ts");
+  assert.ok(lib.includes("export function layoutGraph"), "layout must be exported");
+  assert.ok(lib.includes("export function applyFilters"), "filtering must be exported");
+  assert.ok(lib.includes("export function clampZoom"), "zoom clamp must be exported");
+  assert.ok(lib.includes("MAX_ZOOM = 4.5"), "zoom must reach 4.5×");
+  assert.ok(lib.includes("MIN_ZOOM = 0.3"), "zoom must go down to 0.3×");
+  assert.ok(
+    lib.includes("ancestors of every shown node"),
+    "filtered items must keep their ancestors so the graph stays connected",
+  );
+
+  const app = read("App.tsx");
+  assert.ok(app.includes('"graph"'), "App must have a graph screen");
+  assert.ok(app.includes("GraphScreen"), "App must render the graph screen");
+  assert.ok(
+    app.includes('accessibilityLabel="Graph"'),
+    "the tab bar must have a Graph tab",
+  );
 });
