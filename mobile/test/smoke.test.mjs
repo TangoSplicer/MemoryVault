@@ -416,6 +416,88 @@ test("dates are DD/MM/YYYY for the user, ISO in the store, and Due today uses th
   }
 });
 
+test("centre-node items: Just for me in Capture, Home and the graph", () => {
+  const store = read("src/lib/store.ts");
+  assert.ok(store.includes("addMemoryForCentre("), "store must save a memory on the centre node");
+  assert.ok(store.includes("addEventForCentre("), "store must save an event on the centre node");
+  assert.ok(
+    store.includes("addReminderForCentre("),
+    "store must save a thing to remember on the centre node",
+  );
+  assert.ok(
+    store.includes("addMemoryForCentreAndPeople("),
+    "a memory can be shared between the centre node and people",
+  );
+  assert.ok(
+    store.includes("addEventForCentreAndPeople("),
+    "an event can be shared between the centre node and people",
+  );
+  assert.ok(store.includes("centreQuickView("), "the centre node must have a quick view");
+  assert.ok(store.includes("centreItems("), "the centre node must list its own items");
+  assert.ok(
+    store.includes("Just for me, or a person"),
+    "saving with no owner at all must be refused, not silently saved",
+  );
+
+  const capture = read("src/screens/CaptureScreen.tsx");
+  assert.ok(capture.includes("Just for me"), "Capture must offer Just for me");
+  assert.ok(
+    capture.includes("centreSelected"),
+    "Capture must track whether Just for me is selected",
+  );
+  assert.ok(
+    capture.includes("addMemoryForCentre"),
+    "Capture must save centre memories through the store",
+  );
+  assert.ok(
+    capture.includes("addReminderForCentre"),
+    "Capture must save centre reminders through the store",
+  );
+  assert.ok(
+    capture.includes("forCentre"),
+    "Capture must be openable pre-targeted at the centre node",
+  );
+
+  const home = read("src/screens/HomeScreen.tsx");
+  assert.ok(home.includes("Just for me"), "Home must show the centre node's own items");
+  assert.ok(
+    home.includes("centreQuickView"),
+    "Home must read the centre quick view",
+  );
+  assert.ok(
+    home.includes('onCapture("reminder", true)'),
+    "Just for me must have its own Add for things to remember",
+  );
+  assert.ok(
+    home.includes('onCapture("event", true)'),
+    "Just for me must have its own Add for events",
+  );
+  assert.ok(
+    home.includes('onCapture("memory", true)'),
+    "Just for me must have its own Add for memories",
+  );
+
+  const lib = read("src/lib/graph.ts");
+  assert.ok(lib.includes("justForMe"), "the graph filters must include Just for me");
+  assert.ok(
+    lib.includes("radius of 170"),
+    "centre items must ring the centre inside the areas ring",
+  );
+  const graph = read("src/screens/GraphScreen.tsx");
+  assert.ok(
+    graph.includes("Just for me"),
+    "the graph filter panel must offer Just for me",
+  );
+  assert.ok(
+    graph.includes("just for me"),
+    "the centre node detail must count its own items",
+  );
+
+  const types = read("src/lib/types.ts");
+  assert.ok(types.includes("CentreQuickView"), "types must define the centre quick view");
+  assert.ok(types.includes("forCentre"), "the capture screen must accept forCentre");
+});
+
 test("graph screen: pinch zoom, pan, reset, expandable filters, tap to open", () => {
   const graph = read("src/screens/GraphScreen.tsx");
   assert.ok(graph.includes("PanResponder"), "graph must handle pinch and pan gestures");
