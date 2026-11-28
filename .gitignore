@@ -1,0 +1,17 @@
+# Rust
+/target/
+Cargo.lock
+
+# Node / Expo
+node_modules/
+mobile/node_modules/
+mobile/.expo/
+mobile/dist/
+mobile/web-build/
+*.log
+.DS_Store
+
+# Editor
+.idea/
+.vscode/
+*.swp
