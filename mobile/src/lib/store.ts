@@ -771,6 +771,93 @@ export class VaultStore {
       return `${other.title} is the ${label} of ${person.title}`;
     });
   }
+
+  /**
+   * Who a memory is linked to: the centre node and/or people, read
+   * from the structural edges into the memory. The centre node comes
+   * first, then people in the order they were added. This is a plain
+   * link, not a relationship — it carries no label.
+   */
+  memoryOwners(memoryId: string): VaultNode[] {
+    const memory = this.nodes.get(memoryId);
+    if (!memory || memory.kind !== "memory") {
+      throw new Error("That memory is not in the vault.");
+    }
+    const owners = this.allEdges()
+      .filter((e) => e.to === memoryId)
+      .map((e) => this.nodes.get(e.from))
+      .filter(
+        (n): n is VaultNode =>
+          n !== undefined && (n.kind === "centre" || n.kind === "person"),
+      );
+    return owners.sort((a, b) => {
+      if (a.kind === "centre") return -1;
+      if (b.kind === "centre") return 1;
+      return numericId(a.id) - numericId(b.id);
+    });
+  }
+
+  /**
+   * Link another person — or the centre node ("Just for me") — to a
+   * memory that already exists. At creation a memory can only be
+   * linked to people through Capture's picker; afterwards, someone
+   * else may turn out to have been there too, and this is how they
+   * are added. The memory stays ONE shared node, not a copy: linking
+   * adds one structural edge, so the memory then appears in that
+   * person's quick view and under them in the graph, exactly as if
+   * they had been selected at creation. Linking the same person
+   * twice is refused. Memories only — events are not extended here,
+   * and reminders stay single-owner by design.
+   */
+  linkMemoryToOwner(memoryId: string, ownerId: string): boolean {
+    const memory = this.nodes.get(memoryId);
+    if (!memory) {
+      throw new Error("That memory is not in the vault.");
+    }
+    if (memory.kind !== "memory") {
+      throw new Error(
+        "That is not a memory — only memories can be linked to people after they are saved.",
+      );
+    }
+    const owner = this.nodes.get(ownerId);
+    if (!owner || (owner.kind !== "centre" && owner.kind !== "person")) {
+      throw new Error("That person is not in the vault.");
+    }
+    if (
+      this.edges.some((e) => e.from === ownerId && e.to === memoryId)
+    ) {
+      throw new Error(`${owner.title} is already linked to this memory.`);
+    }
+    return this.addEdge(ownerId, memoryId, "has");
+  }
+
+  /**
+   * Remove a person's (or the centre node's) link from a memory.
+   * Returns false when they were not linked. A memory must keep at
+   * least one owner — centre or person — so removing the last one is
+   * refused, not silently saved: link someone else first.
+   */
+  unlinkMemoryFromOwner(memoryId: string, ownerId: string): boolean {
+    const memory = this.nodes.get(memoryId);
+    if (!memory || memory.kind !== "memory") {
+      throw new Error("That memory is not in the vault.");
+    }
+    const owners = this.memoryOwners(memoryId);
+    if (!owners.some((o) => o.id === ownerId)) {
+      return false;
+    }
+    if (owners.length <= 1) {
+      throw new Error(
+        "A memory needs at least one person — link someone else to it first.",
+      );
+    }
+    const index = this.edges.findIndex(
+      (e) => e.from === ownerId && e.to === memoryId,
+    );
+    if (index === -1) return false;
+    this.edges.splice(index, 1);
+    return true;
+  }
 }
 
 /** The vault. One instance, starting empty. */
