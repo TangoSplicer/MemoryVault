@@ -498,6 +498,74 @@ test("centre-node items: Just for me in Capture, Home and the graph", () => {
   assert.ok(types.includes("forCentre"), "the capture screen must accept forCentre");
 });
 
+test("relationships between people: a label, quick view, and graph edge", () => {
+  const store = read("src/lib/store.ts");
+  assert.ok(
+    store.includes("addRelationship("),
+    "store must add a relationship between two people",
+  );
+  assert.ok(
+    store.includes("removeRelationship("),
+    "a relationship must be removable",
+  );
+  assert.ok(
+    store.includes("relationshipsOf("),
+    "a person must list their relationships",
+  );
+  assert.ok(
+    store.includes("relationshipPhrases("),
+    "relationships must be phrased plainly, from the right end",
+  );
+  assert.ok(
+    store.includes("RELATIONSHIP_SUGGESTIONS"),
+    "relationship labels must be offered as suggestions, never pre-filled",
+  );
+  assert.ok(
+    store.includes("That relationship is already saved"),
+    "the same relationship twice must be refused",
+  );
+  // Relationships are links, not structural edges: they must never
+  // move anyone on the graph or pull nodes into a filtered view.
+  assert.ok(
+    store.includes("kept apart from the structural"),
+    "relationships must be kept apart from structural edges",
+  );
+
+  const person = read("src/screens/PersonScreen.tsx");
+  assert.ok(person.includes("Relationships"), "quick view must show relationships");
+  assert.ok(
+    person.includes("Add a relationship"),
+    "quick view must be the one place to add a relationship",
+  );
+  assert.ok(
+    person.includes("Or type your own"),
+    "a custom relationship label must be typeable",
+  );
+  assert.ok(
+    person.includes("Remove relationship"),
+    "a relationship must be removable from the quick view",
+  );
+
+  const lib = read("src/lib/graph.ts");
+  assert.ok(
+    lib.includes("relationshipEdgesFor"),
+    "the graph must draw a relationship only when both ends are shown",
+  );
+  const graph = read("src/screens/GraphScreen.tsx");
+  assert.ok(
+    graph.includes("relationshipEdgesFor"),
+    "the graph screen must use the relationship edges",
+  );
+  assert.ok(
+    graph.includes("relEdge"),
+    "relationship edges must look different from structural edges",
+  );
+  assert.ok(
+    graph.includes("relationshipPhrases"),
+    "graph detail must show a person's relationships",
+  );
+});
+
 test("graph screen: pinch zoom, pan, reset, expandable filters, tap to open", () => {
   const graph = read("src/screens/GraphScreen.tsx");
   assert.ok(graph.includes("PanResponder"), "graph must handle pinch and pan gestures");
