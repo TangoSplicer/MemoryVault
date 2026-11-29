@@ -10,6 +10,7 @@ import {
 import { vaultStore } from "../lib/store";
 import { isoToUK, todayISO } from "../lib/dates";
 import { AREA_SUGGESTIONS } from "../lib/graph";
+import { MemoryRow } from "./MemoryRow";
 import type { CaptureKind, VaultNode } from "../lib/types";
 
 /** Detail line for an item: note / date, happened date, notify flag. */
@@ -333,12 +334,12 @@ export function HomeScreen({
                 <Text style={styles.body}>No memories just for you yet.</Text>
               ) : (
                 centreView.memories.map((item) => (
-                  <View key={item.id} style={styles.personRow}>
-                    <Text style={styles.personName}>{item.title}</Text>
-                    <Text style={styles.personLine}>
-                      {centreItemDetail(item, item.note)}
-                    </Text>
-                  </View>
+                  <MemoryRow
+                    key={item.id}
+                    memory={item}
+                    detail={centreItemDetail(item, item.note)}
+                    onChanged={refresh}
+                  />
                 ))
               )}
             </>

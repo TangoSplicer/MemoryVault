@@ -246,6 +246,20 @@ export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
     if (node.kind === "memory") {
       const parts = [node.note];
       if (node.happenedDate !== "") parts.push(`Happened ${isoToUK(node.happenedDate)}`);
+      // Who the memory is linked to — centre ("Just for me") and/or
+      // people. A memory linked to someone after it was saved shows
+      // them here, exactly as if they had been picked at creation.
+      const owners = vaultStore.memoryOwners(node.id);
+      const centreNode = vaultStore.centre();
+      if (owners.length > 0) {
+        parts.push(
+          `With ${owners
+            .map((o) =>
+              centreNode && o.id === centreNode.id ? "Just for me" : o.title,
+            )
+            .join(", ")}`,
+        );
+      }
       return parts.filter((p) => p !== "").join(" · ");
     }
     return node.note;

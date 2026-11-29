@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import {
   ScrollView,
   StyleSheet,
@@ -9,6 +9,7 @@ import {
 } from "react-native";
 import { RELATIONSHIP_SUGGESTIONS, vaultStore } from "../lib/store";
 import { isoToUK } from "../lib/dates";
+import { MemoryRow } from "./MemoryRow";
 import type { CaptureKind, VaultNode } from "../lib/types";
 
 /**
@@ -37,6 +38,7 @@ function Section({
   addLabel,
   onAdd,
   renderItem,
+  renderRow,
 }: {
   title: string;
   items: VaultNode[];
@@ -44,6 +46,12 @@ function Section({
   addLabel: string;
   onAdd: () => void;
   renderItem: (item: VaultNode) => { title: string; detail: string };
+  /**
+   * Optional per-item row, replacing the plain title/detail row.
+   * Memories use it: a memory row is tappable to show who is in
+   * the memory and link or unlink people (see MemoryRow).
+   */
+  renderRow?: (item: VaultNode) => ReactNode;
 }) {
   return (
     <View>
@@ -62,6 +70,9 @@ function Section({
         <Text style={styles.body}>{emptyText}</Text>
       ) : (
         items.map((item) => {
+          if (renderRow) {
+            return <View key={item.id}>{renderRow(item)}</View>;
+          }
           const { title: itemTitle, detail } = renderItem(item);
           return (
             <View key={item.id} style={styles.itemRow}>
@@ -372,6 +383,13 @@ export function PersonScreen({ personId, onBack, onCapture }: Props) {
           title: item.title,
           detail: itemDetail(item, item.note),
         })}
+        renderRow={(item) => (
+          <MemoryRow
+            memory={item}
+            detail={itemDetail(item, item.note)}
+            onChanged={() => setVersion((v) => v + 1)}
+          />
+        )}
       />
     </ScrollView>
   );
