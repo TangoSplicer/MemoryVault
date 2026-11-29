@@ -1,5 +1,13 @@
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
-import { vaultStore } from "../lib/store";
+import { useState } from "react";
+import {
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from "react-native";
+import { RELATIONSHIP_SUGGESTIONS, vaultStore } from "../lib/store";
 import { isoToUK } from "../lib/dates";
 import type { CaptureKind, VaultNode } from "../lib/types";
 
@@ -82,6 +90,16 @@ function itemDetail(item: VaultNode, base: string): string {
 
 export function PersonScreen({ personId, onBack, onCapture }: Props) {
   const view = vaultStore.personQuickView(personId);
+  // Local state only — the store is a singleton the screen re-reads
+  // on every render, and these bumps re-render after a relationship
+  // is added or removed, so the list updates without leaving the
+  // quick view.
+  const [, setVersion] = useState(0);
+  const [formOpen, setFormOpen] = useState(false);
+  const [otherId, setOtherId] = useState<string | null>(null);
+  const [pickedLabel, setPickedLabel] = useState("");
+  const [customLabel, setCustomLabel] = useState("");
+  const [formError, setFormError] = useState("");
 
   if (!view) {
     return (
@@ -107,6 +125,43 @@ export function PersonScreen({ personId, onBack, onCapture }: Props) {
 
   const { person, reminders, events, memories } = view;
   const areas = vaultStore.branchesOfPerson(personId);
+  const relationships = vaultStore.relationshipsOf(personId);
+  const centre = vaultStore.centre();
+  // Everyone a relationship can point at: the centre node (you) and
+  // every other person in the vault — never this person themselves.
+  const others: VaultNode[] = [
+    ...(centre ? [centre] : []),
+    ...vaultStore.people().filter((p) => p.id !== personId),
+  ];
+
+  function saveRelationship() {
+    const label = customLabel.trim() !== "" ? customLabel.trim() : pickedLabel;
+    if (!otherId) {
+      setFormError("Pick who this is about first.");
+      return;
+    }
+    if (label === "") {
+      setFormError("Pick a label — or type your own — first.");
+      return;
+    }
+    try {
+      vaultStore.addRelationship(personId, otherId, label);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "Could not save that.");
+      return;
+    }
+    setFormOpen(false);
+    setOtherId(null);
+    setPickedLabel("");
+    setCustomLabel("");
+    setFormError("");
+    setVersion((v) => v + 1);
+  }
+
+  function removeRelationship(id: string) {
+    vaultStore.removeRelationship(id);
+    setVersion((v) => v + 1);
+  }
 
   return (
     <ScrollView
@@ -131,6 +186,149 @@ export function PersonScreen({ personId, onBack, onCapture }: Props) {
         </Text>
       ) : null}
       <Text style={styles.body}>{vaultStore.quickLine(personId)}</Text>
+
+      {/* Relationships — who this person is to the people around them.
+          One place to add and manage them: here, on the quick view.
+          The label says how this person relates to the other person,
+          e.g. "{person} is the wife of …". Nothing is ever inferred
+          or pre-filled — every relationship here was added by hand. */}
+      <View style={styles.sectionHeader}>
+        <Text style={styles.section}>Relationships</Text>
+        <TouchableOpacity
+          accessibilityLabel={
+            formOpen
+              ? "Close the add relationship form"
+              : `Add a relationship for ${person.title}`
+          }
+          accessibilityRole="button"
+          onPress={() => {
+            setFormOpen((o) => !o);
+            setFormError("");
+          }}
+          style={styles.addButton}
+        >
+          <Text style={styles.addButtonText}>
+            {formOpen ? "Cancel" : "+ Add"}
+          </Text>
+        </TouchableOpacity>
+      </View>
+      {relationships.length === 0 && !formOpen ? (
+        <Text style={styles.body}>
+          No relationships saved yet. Add one — wife, daughter, friend —
+          so the graph can show how this person connects to the people
+          around them.
+        </Text>
+      ) : (
+        relationships.map(({ relationship }, i) => {
+          const phrase = vaultStore.relationshipPhrases(personId)[i];
+          return (
+            <View key={relationship.id} style={styles.itemRow}>
+              <Text style={styles.itemTitle}>{phrase}</Text>
+              <TouchableOpacity
+                accessibilityLabel={`Remove relationship: ${phrase}`}
+                accessibilityRole="button"
+                onPress={() => removeRelationship(relationship.id)}
+                style={styles.removeButton}
+              >
+                <Text style={styles.removeText}>Remove</Text>
+              </TouchableOpacity>
+            </View>
+          );
+        })
+      )}
+      {formOpen ? (
+        <View>
+          <Text style={styles.body}>
+            {person.title} is the ___ of ___
+          </Text>
+          <View style={styles.chipRow}>
+            {RELATIONSHIP_SUGGESTIONS.map((suggestion) => {
+              const on = pickedLabel === suggestion && customLabel.trim() === "";
+              return (
+                <TouchableOpacity
+                  key={suggestion}
+                  accessibilityLabel={
+                    on
+                      ? `${suggestion}, selected`
+                      : `Relationship label ${suggestion}`
+                  }
+                  accessibilityRole="button"
+                  onPress={() => {
+                    setPickedLabel(on ? "" : suggestion);
+                    setCustomLabel("");
+                    setFormError("");
+                  }}
+                  style={[styles.chip, on ? styles.chipOn : undefined]}
+                >
+                  <Text style={styles.chipText}>
+                    {on ? "✓ " : ""}
+                    {suggestion}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+          <TextInput
+            accessibilityLabel="Or type your own relationship label"
+            placeholder="Or type your own, e.g. Godmother"
+            placeholderTextColor="#9AA7BD"
+            value={customLabel}
+            onChangeText={(text) => {
+              setCustomLabel(text);
+              if (text.trim() !== "") setPickedLabel("");
+              setFormError("");
+            }}
+            style={styles.input}
+          />
+          <Text style={styles.body}>Of who?</Text>
+          <View style={styles.chipRow}>
+            {others.length === 0 ? (
+              <Text style={styles.body}>
+                Nobody else in the vault yet — add another person from
+                Home first.
+              </Text>
+            ) : (
+              others.map((other) => {
+                const on = otherId === other.id;
+                const label =
+                  centre && other.id === centre.id
+                    ? `${other.title} (you)`
+                    : other.title;
+                return (
+                  <TouchableOpacity
+                    key={other.id}
+                    accessibilityLabel={
+                      on ? `${label}, selected` : `Relate to ${label}`
+                    }
+                    accessibilityRole="button"
+                    onPress={() => {
+                      setOtherId(on ? null : other.id);
+                      setFormError("");
+                    }}
+                    style={[styles.chip, on ? styles.chipOn : undefined]}
+                  >
+                    <Text style={styles.chipText}>
+                      {on ? "✓ " : ""}
+                      {label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })
+            )}
+          </View>
+          {formError !== "" ? (
+            <Text style={styles.errorText}>{formError}</Text>
+          ) : null}
+          <TouchableOpacity
+            accessibilityLabel="Save relationship"
+            accessibilityRole="button"
+            onPress={saveRelationship}
+            style={styles.saveButton}
+          >
+            <Text style={styles.addButtonText}>Save relationship</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
 
       <Section
         title="Things to remember"
@@ -191,6 +389,28 @@ const styles = StyleSheet.create({
   backButton: { minHeight: 44, justifyContent: "center" },
   backText: { color: "#9AA7BD", fontSize: 16 },
   body: { color: "#9AA7BD", fontSize: 14, marginTop: 4 },
+  chip: {
+    backgroundColor: "#10182A",
+    borderRadius: 12,
+    marginRight: 8,
+    marginTop: 8,
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 12,
+  },
+  chipOn: { backgroundColor: "#2A4A7F" },
+  chipRow: { flexDirection: "row", flexWrap: "wrap" },
+  chipText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
+  errorText: { color: "#E8836B", fontSize: 14, marginTop: 8 },
+  input: {
+    backgroundColor: "#10182A",
+    borderRadius: 12,
+    color: "#FFFFFF",
+    fontSize: 16,
+    marginTop: 8,
+    minHeight: 44,
+    paddingHorizontal: 12,
+  },
   itemDetail: { color: "#9AA7BD", fontSize: 13, marginTop: 2 },
   itemRow: {
     backgroundColor: "#10182A",
@@ -199,8 +419,19 @@ const styles = StyleSheet.create({
     padding: 12,
   },
   itemTitle: { color: "#FFFFFF", fontSize: 16, fontWeight: "600" },
+  removeButton: { minHeight: 44, justifyContent: "center", marginTop: 4 },
+  removeText: { color: "#E8836B", fontSize: 14 },
   root: { flex: 1 },
   content: { padding: 16, paddingBottom: 24 },
+  saveButton: {
+    alignItems: "center",
+    backgroundColor: "#2A4A7F",
+    borderRadius: 12,
+    marginTop: 12,
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 16,
+  },
   section: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
   sectionHeader: {
     alignItems: "center",

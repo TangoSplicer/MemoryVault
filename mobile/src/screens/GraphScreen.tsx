@@ -17,6 +17,7 @@ import {
   clampZoom,
   filtersActive,
   layoutGraph,
+  relationshipEdgesFor,
   type GraphFilters,
 } from "../lib/graph";
 import type { NodeKind, VaultNode } from "../lib/types";
@@ -162,6 +163,14 @@ export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
   const filtered = applyFilters(allNodes, allEdges, filters);
   const placed = layoutGraph(filtered.nodes, filtered.edges);
   const placedById = new Map(placed.map((p) => [p.node.id, p]));
+  // Relationship edges are drawn separately from the structural
+  // edges: only when both ends are shown, so filtering one person
+  // out takes their relationship lines with them. They never affect
+  // layout or filter ancestors.
+  const relEdges = relationshipEdgesFor(
+    filtered.nodes,
+    vaultStore.relationships(),
+  );
   const selected = selectedId ? vaultStore.node(selectedId) : undefined;
   const activeCount =
     filters.areas.length +
@@ -203,7 +212,9 @@ export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
     if (node.kind === "centre") {
       const areaCount = branches.length;
       const justForMe = vaultStore.centreItems().length;
-      return `${areaCount} ${areaCount === 1 ? "area" : "areas"} · ${people.length} ${people.length === 1 ? "person" : "people"} · ${justForMe} just for me`;
+      const rels = vaultStore.relationshipPhrases(node.id);
+      const base = `${areaCount} ${areaCount === 1 ? "area" : "areas"} · ${people.length} ${people.length === 1 ? "person" : "people"} · ${justForMe} just for me`;
+      return rels.length > 0 ? `${base} · ${rels.join("; ")}` : base;
     }
     if (node.kind === "branch") {
       const count = vaultStore.peopleInBranch(node.id).length;
@@ -215,7 +226,9 @@ export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
         areas.length > 0
           ? `In ${areas.map((a) => a.title).join(", ")} · `
           : "";
-      return `${areaText}${vaultStore.quickLine(node.id)}`;
+      const rels = vaultStore.relationshipPhrases(node.id);
+      const base = `${areaText}${vaultStore.quickLine(node.id)}`;
+      return rels.length > 0 ? `${base} · ${rels.join("; ")}` : base;
     }
     if (node.kind === "event") {
       const parts = [node.date !== "" ? isoToUK(node.date) : "No date yet"];
@@ -476,6 +489,49 @@ export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
               />
             );
           })}
+          {/* Relationship edges: thicker and amber, so they stand out
+              from the structural edges. The label sits at the middle
+              of the line — it is small at the default zoom and reads
+              clearly once you zoom in; the selected-node detail below
+              always shows the label in full, whatever the zoom. */}
+          {relEdges.map((edge, i) => {
+            const from = placedById.get(edge.from);
+            const to = placedById.get(edge.to);
+            if (!from || !to) return null;
+            const x1 = CENTRE + from.x;
+            const y1 = CENTRE + from.y;
+            const x2 = CENTRE + to.x;
+            const y2 = CENTRE + to.y;
+            const length = Math.hypot(x2 - x1, y2 - y1);
+            const angle = (Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI;
+            const midX = (x1 + x2) / 2;
+            const midY = (y1 + y2) / 2;
+            return (
+              <View key={`rel-${edge.from}-${edge.to}-${i}`}>
+                <View
+                  style={[
+                    styles.relEdge,
+                    {
+                      left: midX - length / 2,
+                      top: midY - 1.5,
+                      width: length,
+                      transform: [{ rotate: `${angle}deg` }],
+                    },
+                  ]}
+                />
+                <View
+                  style={[
+                    styles.relLabel,
+                    { left: midX - 44, top: midY - 11 },
+                  ]}
+                >
+                  <Text style={styles.relLabelText} numberOfLines={1}>
+                    {edge.label}
+                  </Text>
+                </View>
+              </View>
+            );
+          })}
           {placed.map(({ node, x, y }) => {
             const size = NODE_SIZE[node.kind];
             const isSelected = selectedId === node.id;
@@ -660,6 +716,22 @@ const styles = StyleSheet.create({
   detailRow: { flexDirection: "row", flexWrap: "wrap" },
   detailTitle: { color: "#FFFFFF", fontSize: 20, fontWeight: "700" },
   edge: { backgroundColor: "#2A4A7F", height: 2, position: "absolute" },
+  relEdge: {
+    backgroundColor: "#D9A441",
+    height: 3,
+    position: "absolute",
+  },
+  relLabel: {
+    alignItems: "center",
+    backgroundColor: "#D9A441",
+    borderRadius: 8,
+    minHeight: 22,
+    justifyContent: "center",
+    paddingHorizontal: 6,
+    position: "absolute",
+    width: 88,
+  },
+  relLabelText: { color: "#0B1020", fontSize: 11, fontWeight: "700" },
   filterBar: { flexDirection: "row", paddingHorizontal: 16, paddingTop: 8 },
   filterButton: {
     alignItems: "center",
