@@ -52,6 +52,34 @@ export interface Edge {
   label: string;
 }
 
+/**
+ * A relationship between two people — either end may be the centre
+ * node. The label says how `from` relates to `to`, e.g. from a
+ * person to the centre node with label "Wife" means that person is
+ * the wife of the centre node. Labels are never inferred: the user
+ * picks a suggestion or types their own, and nothing is ever
+ * pre-filled.
+ */
+export interface Relationship {
+  id: string;
+  fromId: string;
+  toId: string;
+  label: string;
+}
+
+/** One end of a relationship, as seen from one person's quick view. */
+export interface RelationshipView {
+  relationship: Relationship;
+  /** The person (or centre node) on the other end. */
+  other: VaultNode;
+  /**
+   * True when this person is the `from` end — the phrase reads
+   * "Wife of …". False when they are the `to` end — the phrase reads
+   * "… is the daughter of …".
+   */
+  fromMe: boolean;
+}
+
 export interface PersonQuickView {
   person: VaultNode;
   memories: VaultNode[];

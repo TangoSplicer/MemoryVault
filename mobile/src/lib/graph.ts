@@ -14,7 +14,24 @@
  * items with no context.
  */
 
-import type { Edge, NodeKind, VaultNode } from "./types";
+import type { Edge, NodeKind, Relationship, VaultNode } from "./types";
+
+/**
+ * The relationship edges to draw for a set of shown nodes: a
+ * relationship is drawn only when both ends are shown, so filtering
+ * one person out takes their relationship lines with them. The edges
+ * carry the saved label, and are drawn separately from the structural
+ * edges — they never affect layout or filter ancestors.
+ */
+export function relationshipEdgesFor(
+  nodes: VaultNode[],
+  relationships: Relationship[],
+): Edge[] {
+  const shown = new Set(nodes.map((n) => n.id));
+  return relationships
+    .filter((r) => shown.has(r.fromId) && shown.has(r.toId))
+    .map((r) => ({ from: r.fromId, to: r.toId, label: r.label }));
+}
 
 /** Area suggestions offered on Home — suggestions only, never pre-added. */
 export const AREA_SUGGESTIONS = [

@@ -18,8 +18,30 @@ import type {
   Edge,
   NodeKind,
   PersonQuickView,
+  Relationship,
+  RelationshipView,
   VaultNode,
 } from "./types";
+
+/**
+ * Relationship labels offered as suggestions — suggestions only,
+ * never pre-added and never inferred. The user picks one or types
+ * their own. The list is deliberately ordinary family and social
+ * words; anything else goes in the custom input.
+ */
+export const RELATIONSHIP_SUGGESTIONS = [
+  "Wife",
+  "Husband",
+  "Daughter",
+  "Son",
+  "Mother",
+  "Father",
+  "Brother",
+  "Sister",
+  "Partner",
+  "Friend",
+  "Colleague",
+] as const;
 
 export interface ItemOptions {
   /** Optional date the item is due / happens, ISO YYYY-MM-DD internally (the user types DD/MM/YYYY). */
@@ -54,6 +76,17 @@ export class VaultStore {
   private nodes = new Map<string, VaultNode>();
   private edges: Edge[] = [];
   private nextId = 0;
+  /**
+   * Relationships between people, kept apart from the structural
+   * edges above. Structural edges drive the graph layout and the
+   * filter ancestors (centre → area → person → item); a relationship
+   * is a second kind of connection — it must never move a person on
+   * the graph or pull extra nodes into a filtered view. The graph
+   * reads these through `relationships()` and draws them only when
+   * both ends are shown.
+   */
+  private relationshipList: Relationship[] = [];
+  private nextRelId = 0;
 
   get nodeCount(): number {
     return this.nodes.size;
@@ -641,6 +674,102 @@ export class VaultStore {
     if (!view) return "";
     const next = view.events[0];
     return `${view.reminders.length} thing(s) to remember · next: ${next ? next.title : "no events"}`;
+  }
+
+  /**
+   * Add a relationship between two people — either end may be the
+   * centre node. The label says how `from` relates to `to` and is
+   * stored exactly as the user picked or typed it. Nothing is
+   * inferred: no relationship is ever created from names, areas, or
+   * shared memories. A relationship needs two different people, a
+   * label, and both ends in the vault; the same triple twice is
+   * refused, while the same two people may carry more than one label
+   * (e.g. wife and colleague).
+   */
+  addRelationship(fromId: string, toId: string, label: string): string {
+    const cleanLabel = label.trim();
+    if (cleanLabel === "") {
+      throw new Error("Add a label for the relationship — e.g. Wife.");
+    }
+    if (fromId === toId) {
+      throw new Error("A relationship needs two different people.");
+    }
+    for (const id of [fromId, toId]) {
+      const node = this.nodes.get(id);
+      if (!node || (node.kind !== "person" && node.kind !== "centre")) {
+        throw new Error("That person is not in the vault.");
+      }
+    }
+    if (
+      this.relationshipList.some(
+        (r) => r.fromId === fromId && r.toId === toId && r.label === cleanLabel,
+      )
+    ) {
+      throw new Error("That relationship is already saved.");
+    }
+    this.nextRelId += 1;
+    const id = `r${this.nextRelId}`;
+    this.relationshipList.push({ id, fromId, toId, label: cleanLabel });
+    return id;
+  }
+
+  /** Remove a relationship. Returns false when there is no such id. */
+  removeRelationship(id: string): boolean {
+    const index = this.relationshipList.findIndex((r) => r.id === id);
+    if (index === -1) return false;
+    this.relationshipList.splice(index, 1);
+    return true;
+  }
+
+  /** Every relationship in the vault, in the order added. */
+  relationships(): Relationship[] {
+    return [...this.relationshipList];
+  }
+
+  /**
+   * Every relationship touching one person (or the centre node),
+   * from both ends: ones they are the `from` of, and ones they are
+   * the `to` of. Sorted by the other person's name, so the list is
+   * stable. Returns an empty list when the person has none — never
+   * an invented one.
+   */
+  relationshipsOf(personId: string): RelationshipView[] {
+    const out: RelationshipView[] = [];
+    for (const relationship of this.relationshipList) {
+      if (relationship.fromId === personId) {
+        const other = this.nodes.get(relationship.toId);
+        if (other) out.push({ relationship, other, fromMe: true });
+      } else if (relationship.toId === personId) {
+        const other = this.nodes.get(relationship.fromId);
+        if (other) out.push({ relationship, other, fromMe: false });
+      }
+    }
+    return out.sort(
+      (a, b) =>
+        a.other.title.localeCompare(b.other.title) ||
+        a.relationship.label.localeCompare(b.relationship.label),
+    );
+  }
+
+  /**
+   * Plain phrases for a person's relationships, for the quick view
+   * and the graph detail. From the person's own end the phrase reads
+   * "Wife of …"; from the other end it reads "… is the daughter
+   * of …". No inverse label is ever invented — each phrase states
+   * exactly the label that was saved, from the right end.
+   */
+  relationshipPhrases(personId: string): string[] {
+    const person = this.nodes.get(personId);
+    if (!person) return [];
+    return this.relationshipsOf(personId).map(({ relationship, other, fromMe }) => {
+      if (fromMe) {
+        return `${relationship.label} of ${other.title}`;
+      }
+      const label =
+        relationship.label.charAt(0).toLowerCase() +
+        relationship.label.slice(1);
+      return `${other.title} is the ${label} of ${person.title}`;
+    });
   }
 }
 
