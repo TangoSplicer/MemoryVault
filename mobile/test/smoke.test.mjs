@@ -37,6 +37,7 @@ test("app entry and screens exist", () => {
     "src/screens/PersonScreen.tsx",
     "src/screens/CaptureScreen.tsx",
     "src/screens/GraphScreen.tsx",
+    "src/screens/MemoryRow.tsx",
   ]) {
     const text = read(file);
     assert.ok(text.length > 0, file);
@@ -563,6 +564,81 @@ test("relationships between people: a label, quick view, and graph edge", () => 
   assert.ok(
     graph.includes("relationshipPhrases"),
     "graph detail must show a person's relationships",
+  );
+});
+
+test("link a person to an existing memory after it is saved — memories only", () => {
+  const store = read("src/lib/store.ts");
+  assert.ok(
+    store.includes("linkMemoryToOwner("),
+    "store must link a person to a memory that already exists",
+  );
+  assert.ok(
+    store.includes("unlinkMemoryFromOwner("),
+    "a memory link must be removable",
+  );
+  assert.ok(
+    store.includes("memoryOwners("),
+    "a memory must list who it is linked to",
+  );
+  assert.ok(
+    store.includes("at least one person"),
+    "removing the last owner of a memory must be refused",
+  );
+  assert.ok(
+    store.includes("already linked to this memory"),
+    "linking the same person twice must be refused",
+  );
+  assert.ok(
+    store.includes("only memories can be linked"),
+    "linking after creation must be memories only",
+  );
+  // Scope guard: events are deliberately not extended — only
+  // memories can be linked to a person after they are saved.
+  assert.ok(
+    !store.includes("linkEventToOwner"),
+    "events must not gain a link-after-creation method",
+  );
+  assert.ok(
+    !store.includes("linkReminderToOwner"),
+    "reminders stay single-owner and must not gain one either",
+  );
+
+  // The one place to do it is the memory's own row, in both lists
+  // where memories are shown — a person's quick view and Home's
+  // "Just for me" list — worded as who is in the memory, never as
+  // a relationship, and with no label on the link.
+  assert.ok(
+    read("src/screens/MemoryRow.tsx").length > 0,
+    "there must be one shared memory row component",
+  );
+  const row = read("src/screens/MemoryRow.tsx");
+  assert.ok(
+    row.includes("Who is in this memory?"),
+    "the memory row must ask who is in the memory",
+  );
+  assert.ok(
+    row.includes("linkMemoryToOwner"),
+    "the row must link through the store",
+  );
+  assert.ok(
+    row.includes("unlinkMemoryFromOwner"),
+    "the row must unlink through the store",
+  );
+  const person = read("src/screens/PersonScreen.tsx");
+  assert.ok(
+    person.includes("MemoryRow"),
+    "the person quick view must use the memory row for its memories",
+  );
+  const home = read("src/screens/HomeScreen.tsx");
+  assert.ok(
+    home.includes("MemoryRow"),
+    "Home's Just for me memories must use the same memory row",
+  );
+  const graph = read("src/screens/GraphScreen.tsx");
+  assert.ok(
+    graph.includes("memoryOwners"),
+    "the graph detail must show who a memory is linked to",
   );
 });
 
