@@ -33,6 +33,12 @@ test("app entry and screens exist", () => {
     "src/lib/types.ts",
     "src/lib/graph.ts",
     "src/lib/dates.ts",
+    "src/lib/persistence.ts",
+    "src/lib/zip-export.ts",
+    "src/lib/zip-crypto.ts",
+    "src/lib/gate.ts",
+    "src/lib/biometrics.ts",
+    "src/lib/async-storage.ts",
     "src/screens/HomeScreen.tsx",
     "src/screens/PersonScreen.tsx",
     "src/screens/CaptureScreen.tsx",
@@ -42,6 +48,22 @@ test("app entry and screens exist", () => {
     const text = read(file);
     assert.ok(text.length > 0, file);
   }
+});
+
+test("batch 1 libraries are installed: AsyncStorage, local auth, file system, sharing", () => {
+  const pkg = JSON.parse(read("package.json"));
+  for (const dep of [
+    "@react-native-async-storage/async-storage",
+    "expo-local-authentication",
+    "expo-file-system",
+    "expo-sharing",
+  ]) {
+    assert.ok(pkg.dependencies[dep], `${dep} must be a dependency`);
+  }
+  // The protected ZIP is hand-rolled in lib/zip-crypto.ts (pure
+  // TypeScript) — @zip.js/zip.js cannot be bundled: its codec loader
+  // uses a dynamic import() that Hermes cannot compile.
+  assert.ok(!pkg.dependencies["@zip.js/zip.js"], "zip.js must not be a dependency");
 });
 
 test("package pins Expo SDK 58 / React Native 0.88", () => {
