@@ -3,8 +3,11 @@
  *
  * The layout is deterministic: the centre node sits in the middle,
  * areas (branches) ring it, people ring their area, and memories /
- * events / reminders ring their person. No random placement, so the
- * same vault always draws the same way, and nodes do not clump.
+ * events / reminders ring their person. An item shared between two
+ * or more people sits between its owners on the items ring, so no
+ * owner's edge to it runs through the centre node. No random
+ * placement, so the same vault always draws the same way, and nodes
+ * do not clump.
  *
  * Filtering is also pure: given the store's nodes and edges plus the
  * user's filter selection, it returns the nodes and edges to draw.
@@ -192,7 +195,11 @@ export interface PlacedNode {
  * Deterministic radial layout. Centre at (0, 0); areas on a ring of
  * radius 280; people on a ring of radius 560 around their area's
  * angle; memories, events and reminders on a ring of radius 800
- * around their person's angle. Items attached directly to the centre
+ * around their person's angle. An item shared between two or more
+ * people (and not the centre node) sits once on the 800 ring
+ * between its owners, at the average angle of their positions, so
+ * each owner's edge to it is a short chord and none of them runs
+ * through the centre node. Items attached directly to the centre
  * node ("Just for me") ring the centre itself on a radius of 170 —
  * inside the areas ring, so they are clearly the centre's own.
  * Children are spread evenly, so nodes do not sit in a clump or
@@ -238,6 +245,9 @@ export function layoutGraph(
   // (a person in one area sits at that area's angle; a person in
   // two areas sits between them, with an edge to each).
   const people = nodes.filter((n) => n.kind === "person");
+  // Items shared between two or more people (and not the centre
+  // node) are placed later, between their owners — see below.
+  const sharedItems = new Map<string, VaultNode>();
   const noAreaPeople = people.filter(
     (p) => parentsOf(p.id).filter((n) => n.kind === "branch").length === 0,
   );
@@ -270,7 +280,27 @@ export function layoutGraph(
     const py = Math.sin(pAngle) * 560;
     placed.set(person.id, { node: person, x: px, y: py });
 
-    const items = childrenOf(person.id);
+    // This person's items. An item owned by the centre node is
+    // placed by the centre-items block below, at radius 170. An
+    // item owned by two or more people (and not the centre) is
+    // deferred to the shared-items block below — placing it here,
+    // once per owner, would leave it on the last owner's ring,
+    // with the other owner's edge running straight across the
+    // canvas, through the centre node, even though the centre was
+    // never linked to it. Only single-owner items ring their
+    // person here.
+    const items = childrenOf(person.id).filter((item) => {
+      const owners = parentsOf(item.id).filter(
+        (n) => n.kind === "centre" || n.kind === "person",
+      );
+      if (owners.some((n) => n.kind === "centre")) return false;
+      const personOwners = owners.filter((n) => n.kind === "person");
+      if (personOwners.length > 1) {
+        sharedItems.set(item.id, item);
+        return false;
+      }
+      return true;
+    });
     items.forEach((item, k) => {
       const itemSpread = items.length > 1 ? 0.5 : 0;
       const iAngle =
@@ -281,6 +311,37 @@ export function layoutGraph(
         x: Math.cos(iAngle) * 800,
         y: Math.sin(iAngle) * 800,
       });
+    });
+  }
+
+  // Items shared between two or more people (and not the centre
+  // node): place each one once, between its owners, on the items
+  // ring (radius 800) at the average angle of its owners. The
+  // average is taken as a vector sum, so angles either side of the
+  // wrap-around still average correctly. When the owners sit
+  // exactly opposite each other the vectors cancel out, so the
+  // item sits halfway round from the first owner instead — both
+  // edges are then chords that miss the centre node.
+  for (const item of sharedItems.values()) {
+    const owners = parentsOf(item.id).filter((n) => n.kind === "person");
+    const angles = owners.map((owner) => {
+      const p = placed.get(owner.id);
+      return p ? Math.atan2(p.y, p.x) : 0;
+    });
+    let sumX = 0;
+    let sumY = 0;
+    for (const angle of angles) {
+      sumX += Math.cos(angle);
+      sumY += Math.sin(angle);
+    }
+    const angle =
+      Math.hypot(sumX, sumY) < 0.01
+        ? angles[0] + Math.PI / 2
+        : Math.atan2(sumY, sumX);
+    placed.set(item.id, {
+      node: item,
+      x: Math.cos(angle) * 800,
+      y: Math.sin(angle) * 800,
     });
   }
 
