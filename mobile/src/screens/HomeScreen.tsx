@@ -10,8 +10,22 @@ import {
 import { vaultStore } from "../lib/store";
 import { isoToUK, todayISO } from "../lib/dates";
 import { AREA_SUGGESTIONS } from "../lib/graph";
+import { appStorage } from "../lib/async-storage";
+import {
+  makeExportRecord,
+  saveExportHistory,
+} from "../lib/persistence";
+import {
+  buildProtectedZip,
+  checkExportPassword,
+  exportFileName,
+} from "../lib/zip-export";
+import { authenticate, checkBiometrics } from "../lib/biometrics";
+import { gateDecision } from "../lib/gate";
+import { File, Paths } from "expo-file-system";
+import * as Sharing from "expo-sharing";
 import { MemoryRow } from "./MemoryRow";
-import type { CaptureKind, VaultNode } from "../lib/types";
+import type { CaptureKind, ExportRecord, VaultNode } from "../lib/types";
 
 /** Detail line for an item: note / date, happened date, notify flag. */
 function centreItemDetail(item: VaultNode, base: string): string {
@@ -40,6 +54,18 @@ interface Props {
   /** kind + whether it is for the centre node ("Just for me"). */
   onCapture: (kind?: CaptureKind, forCentre?: boolean) => void;
   refresh: () => void;
+  /** Plain-words error when the saved vault could not be read, or "" when it loaded fine. */
+  corruptError: string;
+  /** Re-read the saved vault (after a corrupt load). */
+  onRetryLoad: () => void;
+  /** Deliberately delete the corrupt saved vault and unblock saving. Only from the user's own choice. */
+  onDiscardCorrupt: () => void;
+  /** Note when the biometric gate is on but the phone cannot enforce it, or "" otherwise. */
+  gateNote: string;
+  gateOn: boolean;
+  onGateChange: (next: boolean) => Promise<void>;
+  exportHistory: ExportRecord[];
+  onExportHistory: (history: ExportRecord[]) => void;
 }
 
 export function HomeScreen({
@@ -47,6 +73,14 @@ export function HomeScreen({
   onOpenGraph,
   onCapture,
   refresh,
+  corruptError,
+  onRetryLoad,
+  onDiscardCorrupt,
+  gateNote,
+  gateOn,
+  onGateChange,
+  exportHistory,
+  onExportHistory,
 }: Props) {
   const [centreName, setCentreName] = useState("");
   const [areaName, setAreaName] = useState("");
@@ -59,6 +93,96 @@ export function HomeScreen({
   // compact row of chips; tap the heading to expand and manage areas.
   const [areasOpen, setAreasOpen] = useState(false);
   const [error, setError] = useState("");
+  // Protected export: the password is typed here, used once to lock
+  // the ZIP, and never stored anywhere.
+  const [exportPassword, setExportPassword] = useState("");
+  const [exportConfirm, setExportConfirm] = useState("");
+  const [exportStatus, setExportStatus] = useState("");
+  const [exportError, setExportError] = useState("");
+  const [exporting, setExporting] = useState(false);
+  const [gateError, setGateError] = useState("");
+
+  async function doExport() {
+    setExportError("");
+    setExportStatus("");
+    try {
+      if (exportPassword !== exportConfirm) {
+        throw new Error(
+          "The two passwords do not match — type the same password twice.",
+        );
+      }
+      checkExportPassword(exportPassword);
+      if (gateOn) {
+        const ok = await authenticate(
+          "Confirm it is you to export your vault",
+        );
+        if (!ok) {
+          throw new Error("Export cancelled — that did not unlock.");
+        }
+      }
+      setExporting(true);
+      const snapshot = vaultStore.toSnapshot();
+      const zipBytes = await buildProtectedZip(snapshot, exportPassword);
+      const fileName = exportFileName();
+      const file = new File(Paths.document, fileName);
+      await file.write(zipBytes);
+      // The share sheet is the user's choice of where the file goes
+      // — Files, Drive, email, wherever. Nothing is uploaded by
+      // the app itself.
+      await Sharing.shareAsync(file.uri, {
+        dialogTitle: "Save your MemoryVault backup",
+      });
+      const record = makeExportRecord(snapshot, fileName);
+      const next = [record, ...exportHistory];
+      await saveExportHistory(appStorage, next);
+      onExportHistory(next);
+      setExportPassword("");
+      setExportConfirm("");
+      setExportStatus(
+        `Exported ${fileName}. The password is not stored anywhere — keep it safe, or the ZIP cannot be opened.`,
+      );
+    } catch (e) {
+      setExportError(
+        e instanceof Error ? e.message : "Could not export that.",
+      );
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  async function toggleGate() {
+    setGateError("");
+    try {
+      if (!gateOn) {
+        const capability = await checkBiometrics();
+        if (gateDecision(true, capability) !== "enforce") {
+          setGateError(
+            capability.hardware
+              ? "No fingerprint or face is set up on this phone. Set one up in the phone settings first, then turn the lock on."
+              : "This phone has no fingerprint or face unlock, so the vault lock cannot be turned on.",
+          );
+          return;
+        }
+        const ok = await authenticate("Turn on the vault lock");
+        if (!ok) {
+          setGateError("Vault lock was not turned on — that did not unlock.");
+          return;
+        }
+        await onGateChange(true);
+      } else {
+        const ok = await authenticate("Turn off the vault lock");
+        if (!ok) {
+          setGateError("Vault lock is still on — that did not unlock.");
+          return;
+        }
+        await onGateChange(false);
+      }
+    } catch (e) {
+      setGateError(
+        e instanceof Error ? e.message : "Could not change the vault lock.",
+      );
+    }
+  }
 
   const centre = vaultStore.centre();
   const branches = vaultStore.branches();
@@ -471,7 +595,144 @@ export function HomeScreen({
           >
             <Text style={styles.captureText}>+ Add a memory</Text>
           </TouchableOpacity>
+
+          <Text style={styles.section}>Backup &amp; export</Text>
+          <Text style={styles.body}>
+            Export your whole vault as a password-protected ZIP you can
+            back up yourself. The ZIP cannot be opened without the
+            password, and the password is not stored anywhere — lose it
+            and the ZIP cannot be opened. Nothing is uploaded by the
+            app; you choose where the file goes.
+          </Text>
+          <Text style={styles.body}>
+            The app cannot import a ZIP back in yet — keep the app
+            itself as your working copy for now.
+          </Text>
+          <TextInput
+            accessibilityLabel="Password for the export"
+            onChangeText={setExportPassword}
+            placeholder="Password for the ZIP (at least 4 characters)"
+            placeholderTextColor="#9AA7BD"
+            secureTextEntry
+            style={styles.input}
+            value={exportPassword}
+          />
+          <TextInput
+            accessibilityLabel="Repeat the password for the export"
+            onChangeText={setExportConfirm}
+            placeholder="Repeat the password"
+            placeholderTextColor="#9AA7BD"
+            secureTextEntry
+            style={styles.input}
+            value={exportConfirm}
+          />
+          <TouchableOpacity
+            accessibilityLabel="Export a protected ZIP of your vault"
+            accessibilityRole="button"
+            onPress={doExport}
+            style={styles.captureButton}
+          >
+            <Text style={styles.captureText}>
+              {exporting ? "Exporting…" : "Export protected ZIP"}
+            </Text>
+          </TouchableOpacity>
+          {exportStatus !== "" ? (
+            <Text style={styles.body}>{exportStatus}</Text>
+          ) : null}
+          {exportError !== "" ? (
+            <Text style={styles.error} accessibilityRole="alert">
+              {exportError}
+            </Text>
+          ) : null}
+          {exportHistory.length > 0 ? (
+            <>
+              <Text style={styles.label}>Export history</Text>
+              {exportHistory.map((record) => (
+                <View key={record.id} style={styles.personRow}>
+                  <Text style={styles.personName}>{record.fileName}</Text>
+                  <Text style={styles.personLine}>
+                    {isoToUK(record.exportedAt.slice(0, 10))}{" "}
+                    {record.exportedAt.slice(11, 16)} · {record.people}{" "}
+                    {record.people === 1 ? "person" : "people"},{" "}
+                    {record.memories}{" "}
+                    {record.memories === 1 ? "memory" : "memories"},{" "}
+                    {record.events}{" "}
+                    {record.events === 1 ? "event" : "events"},{" "}
+                    {record.reminders}{" "}
+                    {record.reminders === 1 ? "reminder" : "reminders"},{" "}
+                    {record.relationships}{" "}
+                    {record.relationships === 1 ? "relationship" : "relationships"}
+                  </Text>
+                </View>
+              ))}
+            </>
+          ) : (
+            <Text style={styles.body}>No exports yet.</Text>
+          )}
+
+          <Text style={styles.section}>Vault lock</Text>
+          <Text style={styles.body}>
+            {gateOn
+              ? "On — your fingerprint or face is asked for when the app opens."
+              : "Off — the app opens without asking. Your vault stays on this phone only."}
+          </Text>
+          {gateNote !== "" ? (
+            <Text style={styles.body}>{gateNote}</Text>
+          ) : null}
+          <TouchableOpacity
+            accessibilityLabel={
+              gateOn ? "Turn the vault lock off" : "Turn the vault lock on"
+            }
+            accessibilityRole="button"
+            onPress={toggleGate}
+            style={styles.captureButton}
+          >
+            <Text style={styles.captureText}>
+              {gateOn ? "Turn vault lock off" : "Turn vault lock on"}
+            </Text>
+          </TouchableOpacity>
+          {gateError !== "" ? (
+            <Text style={styles.error} accessibilityRole="alert">
+              {gateError}
+            </Text>
+          ) : null}
         </>
+      ) : null}
+
+      {corruptError !== "" ? (
+        <>
+          <Text style={styles.section}>Your saved vault could not be read</Text>
+          <Text style={styles.body}>
+            {corruptError} Nothing was deleted, and nothing new is being
+            saved over it. What you add now is only in memory until
+            this is sorted.
+          </Text>
+          <TouchableOpacity
+            accessibilityLabel="Try reading the saved vault again"
+            accessibilityRole="button"
+            onPress={onRetryLoad}
+            style={styles.captureButton}
+          >
+            <Text style={styles.captureText}>Try again</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            accessibilityLabel="Delete the saved vault and start fresh"
+            accessibilityRole="button"
+            onPress={onDiscardCorrupt}
+            style={styles.captureButton}
+          >
+            <Text style={styles.captureText}>
+              Start fresh — delete the saved vault
+            </Text>
+          </TouchableOpacity>
+        </>
+      ) : null}
+
+      {vaultStore.lastSaveError !== "" ? (
+        <Text style={styles.error} accessibilityRole="alert">
+          Saving is not working: {vaultStore.lastSaveError} Your changes
+          are only in memory until it works again.
+        </Text>
       ) : null}
 
       {error !== "" ? (

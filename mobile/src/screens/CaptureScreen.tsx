@@ -123,7 +123,7 @@ export function CaptureScreen({ personId, kind, forCentre, onDone }: Props) {
     }
   }
 
-  function save() {
+  async function save() {
     setError("");
     try {
       const hasOwner = centreSelected || selectedPersonIds.length > 0;
@@ -187,7 +187,12 @@ export function CaptureScreen({ personId, kind, forCentre, onDone }: Props) {
           notify,
         });
       }
-      // Only reached if every store write succeeded.
+      // Only reached if every store write succeeded. "Saved." also
+      // waits for the durable save to the phone — a save that only
+      // lived in memory would be a false "Saved." if the app then
+      // closed. If the durable save fails, the error is shown and
+      // nothing is confirmed as saved.
+      await vaultStore.saveNow();
       setSaved(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not save that.");
