@@ -108,6 +108,50 @@ export interface PersonSummary {
   quickLine: string;
 }
 
+/**
+ * Durable storage for the vault — a tiny key/value interface so the
+ * store never depends on one native library. The app wires it to
+ * AsyncStorage (see lib/async-storage.ts); tests pass an in-memory
+ * adapter. Nothing here touches the network or any cloud.
+ */
+export interface VaultStorage {
+  getItem(key: string): Promise<string | null>;
+  setItem(key: string, value: string): Promise<void>;
+  removeItem(key: string): Promise<void>;
+}
+
+/** The whole vault as plain JSON, versioned so a future format can be recognised and refused instead of misread. */
+export interface VaultSnapshot {
+  version: 1;
+  nodes: VaultNode[];
+  edges: Edge[];
+  relationships: Relationship[];
+  /** Next node id number (nodes are n1, n2, …). */
+  nextId: number;
+  /** Next relationship id number (relationships are r1, r2, …). */
+  nextRelId: number;
+}
+
+/** One export in the export history: when it happened and what was in the vault — counts only, never the contents themselves. */
+export interface ExportRecord {
+  id: string;
+  /** ISO date-time of the export, e.g. 2026-12-06T22:30:00.000Z. */
+  exportedAt: string;
+  /** File name of the ZIP as saved, e.g. memoryvault-backup-20261206-2230.zip. */
+  fileName: string;
+  people: number;
+  memories: number;
+  events: number;
+  reminders: number;
+  relationships: number;
+}
+
+/** App settings kept apart from the vault data itself. */
+export interface VaultSettings {
+  /** Fingerprint / face unlock to open the vault. Off by default — see lib/gate.ts. */
+  biometricGate: boolean;
+}
+
 export type Screen =
   | { name: "home" }
   | { name: "graph" }

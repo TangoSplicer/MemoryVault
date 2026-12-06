@@ -7,10 +7,20 @@
  * himself, in the app. Any code that adds a person here at module scope
  * would be a bug — see the smoke test that checks for it.
  *
- * Writes are synchronous and in-memory for now (persistence lands with
- * the protected export). A write either completes and returns an id, or
- * throws — so a screen can only report "Saved" after the write has
- * actually succeeded. It must never show a false "saved" message.
+ * Writes are synchronous in memory, and every mutation also
+ * schedules a durable save through the attached storage (see
+ * `attachStorage`, `saveNow`, `loadFromStorage`). A write either
+ * completes and returns an id, or throws — so a screen can only
+ * report "Saved" after the write has actually succeeded. It must
+ * never show a false "saved" message. Capture waits for the durable
+ * save before it says "Saved."; other screens rely on the autosave
+ * below, which is debounced so one tap does not write the file twice.
+ *
+ * Corrupt saved data: if the saved vault cannot be read, loading
+ * reports "corrupt" and the store stays empty in memory — the saved
+ * value is left exactly as it is, and no save is allowed to overwrite
+ * it until the user deliberately chooses "Start fresh". A bad file
+ * must never silently wipe a vault.
  */
 
 import type {
@@ -21,7 +31,15 @@ import type {
   Relationship,
   RelationshipView,
   VaultNode,
+  VaultSnapshot,
+  VaultStorage,
 } from "./types";
+import {
+  loadVaultSnapshot,
+  saveVaultSnapshot,
+  validateSnapshot,
+  VAULT_KEY,
+} from "./persistence.ts";
 
 /**
  * Relationship labels offered as suggestions — suggestions only,
@@ -72,6 +90,12 @@ function numericId(id: string): number {
   return Number(id.replace(/^n/, "")) || 0;
 }
 
+/** What loading the saved vault found. "corrupt" means the saved value could not be read — it is left untouched and saving is blocked. */
+export interface LoadStatus {
+  status: "empty" | "loaded" | "corrupt";
+  error?: string;
+}
+
 export class VaultStore {
   private nodes = new Map<string, VaultNode>();
   private edges: Edge[] = [];
@@ -87,6 +111,139 @@ export class VaultStore {
    */
   private relationshipList: Relationship[] = [];
   private nextRelId = 0;
+
+  /**
+   * Durable storage, attached once by the app (AsyncStorage). Until
+   * it is attached the store is memory-only and `saveNow` is a
+   * no-op — so screens keep working in contexts with no storage.
+   */
+  private storage: VaultStorage | null = null;
+  /** While true, no save may overwrite the stored vault (see `loadFromStorage` — a corrupt saved vault). */
+  private saveBlocked = false;
+  /** The last autosave failure, in plain words, or "" when saving is fine. Screens can show it. */
+  lastSaveError = "";
+  /** Called after every mutation, so the app can schedule a save. */
+  onChange: (() => void) | null = null;
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private saveChain: Promise<void> = Promise.resolve();
+  private restoring = false;
+
+  /** Tell the store something changed — schedules a debounced durable save, and notifies `onChange`. */
+  private changed(): void {
+    if (this.restoring) return;
+    if (this.onChange) this.onChange();
+    if (!this.storage || this.saveBlocked) return;
+    if (this.saveTimer !== null) clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      this.saveChain = this.saveChain
+        .then(() => this.writeVault())
+        .catch((e: unknown) => {
+          this.lastSaveError =
+            e instanceof Error ? e.message : "Could not save the vault.";
+        });
+    }, 250);
+  }
+
+  /** Attach durable storage and load whatever it holds. Call once, at launch, before any screen writes. */
+  async attachStorage(storage: VaultStorage): Promise<LoadStatus> {
+    this.storage = storage;
+    return this.loadFromStorage();
+  }
+
+  /** Read the saved vault back into this store. Returns what was found — see `LoadStatus`. */
+  async loadFromStorage(): Promise<LoadStatus> {
+    if (!this.storage) return { status: "empty" };
+    const snapshot = await loadVaultSnapshot(this.storage);
+    if (snapshot === null) return { status: "empty" };
+    if (snapshot instanceof Error) {
+      // Corrupt: leave the saved value exactly as it is and block
+      // every later save, so a bad file can never silently wipe the
+      // vault. The user chooses "Start fresh" to clear it.
+      this.saveBlocked = true;
+      this.lastSaveError = snapshot.message;
+      return { status: "corrupt", error: snapshot.message };
+    }
+    this.restoreSnapshot(snapshot);
+    return { status: "loaded" };
+  }
+
+  /** Write the vault to storage now. Throws when saving is blocked (corrupt saved vault) or the write itself fails. */
+  async saveNow(): Promise<void> {
+    if (!this.storage) return;
+    if (this.saveBlocked) {
+      throw new Error(
+        "Your saved vault could not be read, so nothing new is being saved yet — it has not been deleted.",
+      );
+    }
+    if (this.saveTimer !== null) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    await this.writeVault();
+  }
+
+  private async writeVault(): Promise<void> {
+    if (!this.storage) return;
+    try {
+      await saveVaultSnapshot(this.storage, this.toSnapshot());
+      this.lastSaveError = "";
+    } catch (e) {
+      this.lastSaveError =
+        e instanceof Error ? e.message : "Could not save the vault.";
+      throw e;
+    }
+  }
+
+  /**
+   * Deliberately clear a corrupt saved vault and unblock saving.
+   * Only ever called from the user's own "Start fresh" choice after
+   * a corrupt load — never automatically. What is in memory stays
+   * in memory; the next save writes that.
+   */
+  async discardCorruptSavedVault(): Promise<void> {
+    if (!this.storage) return;
+    await this.storage.removeItem(VAULT_KEY);
+    this.saveBlocked = false;
+    this.lastSaveError = "";
+  }
+
+  /** Whether saving is currently blocked because the saved vault could not be read. */
+  get isSaveBlocked(): boolean {
+    return this.saveBlocked;
+  }
+
+  /** The whole vault as a plain versioned snapshot — what persistence and the protected export both write. */
+  toSnapshot(): VaultSnapshot {
+    return {
+      version: 1,
+      nodes: this.allNodes(),
+      edges: this.allEdges(),
+      relationships: this.relationships(),
+      nextId: this.nextId,
+      nextRelId: this.nextRelId,
+    };
+  }
+
+  /**
+   * Replace this store's contents with a validated snapshot. Throws
+   * on a bad snapshot and leaves the store untouched in that case.
+   * Does not trigger a save — loading must never write back over
+   * what was just read.
+   */
+  restoreSnapshot(snapshot: VaultSnapshot): void {
+    validateSnapshot(snapshot);
+    this.restoring = true;
+    try {
+      this.nodes = new Map(snapshot.nodes.map((n) => [n.id, { ...n }]));
+      this.edges = snapshot.edges.map((e) => ({ ...e }));
+      this.relationshipList = snapshot.relationships.map((r) => ({ ...r }));
+      this.nextId = snapshot.nextId;
+      this.nextRelId = snapshot.nextRelId;
+    } finally {
+      this.restoring = false;
+    }
+  }
 
   get nodeCount(): number {
     return this.nodes.size;
@@ -116,6 +273,7 @@ export class VaultStore {
       happenedDate: options.happenedDate ?? "",
       notify: options.notify ?? false,
     });
+    this.changed();
     return id;
   }
 
@@ -123,6 +281,7 @@ export class VaultStore {
   addEdge(from: string, to: string, label: string): boolean {
     if (this.nodes.has(from) && this.nodes.has(to)) {
       this.edges.push({ from, to, label });
+      this.changed();
       return true;
     }
     return false;
@@ -710,6 +869,7 @@ export class VaultStore {
     this.nextRelId += 1;
     const id = `r${this.nextRelId}`;
     this.relationshipList.push({ id, fromId, toId, label: cleanLabel });
+    this.changed();
     return id;
   }
 
@@ -718,6 +878,7 @@ export class VaultStore {
     const index = this.relationshipList.findIndex((r) => r.id === id);
     if (index === -1) return false;
     this.relationshipList.splice(index, 1);
+    this.changed();
     return true;
   }
 
@@ -856,6 +1017,7 @@ export class VaultStore {
     );
     if (index === -1) return false;
     this.edges.splice(index, 1);
+    this.changed();
     return true;
   }
 }
