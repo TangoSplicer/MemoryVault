@@ -29,6 +29,10 @@ interface Props {
   personId: string;
   onBack: () => void;
   onCapture: (personId: string, kind: CaptureKind) => void;
+  /** Open the edit screen for an item, from this person's quick view. */
+  onEdit: (nodeId: string, ownerId: string) => void;
+  /** Called with the Undo label after a delete, so the app can offer Undo. */
+  onDeleted: (label: string) => void;
 }
 
 function Section({
@@ -39,6 +43,7 @@ function Section({
   onAdd,
   renderItem,
   renderRow,
+  onEditItem,
 }: {
   title: string;
   items: VaultNode[];
@@ -52,6 +57,8 @@ function Section({
    * the memory and link or unlink people (see MemoryRow).
    */
   renderRow?: (item: VaultNode) => ReactNode;
+  /** Optional Edit button on plain rows (events and reminders). */
+  onEditItem?: (item: VaultNode) => void;
 }) {
   return (
     <View>
@@ -80,6 +87,16 @@ function Section({
               {detail !== "" ? (
                 <Text style={styles.itemDetail}>{detail}</Text>
               ) : null}
+              {onEditItem ? (
+                <TouchableOpacity
+                  accessibilityLabel={`Edit ${itemTitle}`}
+                  accessibilityRole="button"
+                  onPress={() => onEditItem(item)}
+                  style={styles.editButton}
+                >
+                  <Text style={styles.editText}>Edit</Text>
+                </TouchableOpacity>
+              ) : null}
             </View>
           );
         })
@@ -96,10 +113,13 @@ function itemDetail(item: VaultNode, base: string): string {
   if (item.notify && item.date !== "") {
     parts.push(`Notify on ${isoToUK(item.date)}`);
   }
+  if (item.kind === "event" && item.recursYearly && item.date !== "") {
+    parts.push(`Every year on ${isoToUK(item.date)}`);
+  }
   return parts.join(" · ");
 }
 
-export function PersonScreen({ personId, onBack, onCapture }: Props) {
+export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }: Props) {
   const view = vaultStore.personQuickView(personId);
   // Local state only — the store is a singleton the screen re-reads
   // on every render, and these bumps re-render after a relationship
@@ -111,6 +131,7 @@ export function PersonScreen({ personId, onBack, onCapture }: Props) {
   const [pickedLabel, setPickedLabel] = useState("");
   const [customLabel, setCustomLabel] = useState("");
   const [formError, setFormError] = useState("");
+  const [confirmRemovePerson, setConfirmRemovePerson] = useState(false);
 
   if (!view) {
     return (
@@ -173,6 +194,19 @@ export function PersonScreen({ personId, onBack, onCapture }: Props) {
     vaultStore.removeRelationship(id);
     setVersion((v) => v + 1);
   }
+
+  function removePerson() {
+    const label = vaultStore.deleteNode(personId);
+    onDeleted(label);
+    onBack();
+  }
+
+  // Items that belong only to this person go with them when they
+  // are removed; shared memories and events stay for their other
+  // owners. Counted here so the confirmation can say so plainly.
+  const soleItems = [...reminders, ...events, ...memories].filter(
+    (item) => vaultStore.itemOwners(item.id).length === 1,
+  );
 
   return (
     <ScrollView
@@ -347,6 +381,7 @@ export function PersonScreen({ personId, onBack, onCapture }: Props) {
         emptyText="Nothing to remember for this person yet. Add the first thing — a preference, a detail, something not to forget."
         addLabel={`Add a thing to remember for ${person.title}`}
         onAdd={() => onCapture(personId, "reminder")}
+        onEditItem={(item) => onEdit(item.id, personId)}
         renderItem={(item) => ({
           title: item.title,
           detail: itemDetail(
@@ -367,6 +402,7 @@ export function PersonScreen({ personId, onBack, onCapture }: Props) {
         emptyText="No events saved yet. Add a birthday, anniversary or visit, with its date."
         addLabel={`Add an event for ${person.title}`}
         onAdd={() => onCapture(personId, "event")}
+        onEditItem={(item) => onEdit(item.id, personId)}
         renderItem={(item) => ({
           title: item.title,
           detail: itemDetail(item, item.date !== "" ? isoToUK(item.date) : "No date yet"),
@@ -388,9 +424,50 @@ export function PersonScreen({ personId, onBack, onCapture }: Props) {
             memory={item}
             detail={itemDetail(item, item.note)}
             onChanged={() => setVersion((v) => v + 1)}
+            onEdit={(id) => onEdit(id, personId)}
           />
         )}
       />
+
+      <Text style={styles.section}>Remove this person</Text>
+      {!confirmRemovePerson ? (
+        <TouchableOpacity
+          accessibilityLabel={`Remove ${person.title} from the vault`}
+          accessibilityRole="button"
+          onPress={() => setConfirmRemovePerson(true)}
+          style={styles.deleteButton}
+        >
+          <Text style={styles.deleteText}>Remove {person.title}…</Text>
+        </TouchableOpacity>
+      ) : (
+        <View>
+          <Text style={styles.body}>
+            This removes {person.title} and their relationships
+            {soleItems.length > 0
+              ? `, and ${soleItems.length} ${soleItems.length === 1 ? "item" : "items"} that belonged only to them`
+              : ""}
+            . Memories and events shared with anyone else stay for the
+            other people. It can be undone from the banner that appears
+            after.
+          </Text>
+          <TouchableOpacity
+            accessibilityLabel={`Remove ${person.title} from the vault`}
+            accessibilityRole="button"
+            onPress={removePerson}
+            style={styles.deleteButton}
+          >
+            <Text style={styles.deleteText}>Remove {person.title}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            accessibilityLabel="Keep this person"
+            accessibilityRole="button"
+            onPress={() => setConfirmRemovePerson(false)}
+            style={styles.cancelButton}
+          >
+            <Text style={styles.cancelText}>Keep them</Text>
+          </TouchableOpacity>
+        </View>
+      )}
     </ScrollView>
   );
 }
@@ -407,6 +484,24 @@ const styles = StyleSheet.create({
   backButton: { minHeight: 44, justifyContent: "center" },
   backText: { color: "#9AA7BD", fontSize: 16 },
   body: { color: "#9AA7BD", fontSize: 14, marginTop: 4 },
+  cancelButton: {
+    alignItems: "center",
+    marginTop: 8,
+    minHeight: 44,
+    justifyContent: "center",
+  },
+  cancelText: { color: "#9AA7BD", fontSize: 16 },
+  deleteButton: {
+    alignItems: "center",
+    backgroundColor: "#3A1620",
+    borderRadius: 12,
+    marginTop: 12,
+    minHeight: 44,
+    justifyContent: "center",
+  },
+  deleteText: { color: "#FF9A9A", fontSize: 16, fontWeight: "600" },
+  editButton: { minHeight: 44, justifyContent: "center", marginTop: 4 },
+  editText: { color: "#9AA7BD", fontSize: 14 },
   chip: {
     backgroundColor: "#10182A",
     borderRadius: 12,

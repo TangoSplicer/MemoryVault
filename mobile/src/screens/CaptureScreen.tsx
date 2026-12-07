@@ -79,6 +79,10 @@ export function CaptureScreen({ personId, kind, forCentre, onDone }: Props) {
   // system notification yet (no notification library is wired up),
   // and the toggle says so below.
   const [notify, setNotify] = useState(false);
+  // Yearly repeat — events only, e.g. a birthday. One event with a
+  // rule, not a copy per year; with Notify on it shows in Due today
+  // every year on that day.
+  const [recursYearly, setRecursYearly] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState("");
 
@@ -158,21 +162,17 @@ export function CaptureScreen({ personId, kind, forCentre, onDone }: Props) {
           });
         }
       } else if (captureKind === "event") {
+        const eventOptions = {
+          happenedDate: isoHappened,
+          notify,
+          recursYearly,
+        };
         if (centreSelected && selectedPersonIds.length > 0) {
-          vaultStore.addEventForCentreAndPeople(selectedPersonIds, title, isoDate, note, {
-            happenedDate: isoHappened,
-            notify,
-          });
+          vaultStore.addEventForCentreAndPeople(selectedPersonIds, title, isoDate, note, eventOptions);
         } else if (centreSelected) {
-          vaultStore.addEventForCentre(title, isoDate, note, {
-            happenedDate: isoHappened,
-            notify,
-          });
+          vaultStore.addEventForCentre(title, isoDate, note, eventOptions);
         } else {
-          vaultStore.addEventForPeople(selectedPersonIds, title, isoDate, note, {
-            happenedDate: isoHappened,
-            notify,
-          });
+          vaultStore.addEventForPeople(selectedPersonIds, title, isoDate, note, eventOptions);
         }
       } else if (centreSelected) {
         vaultStore.addReminderForCentre(title, note, {
@@ -400,6 +400,33 @@ export function CaptureScreen({ personId, kind, forCentre, onDone }: Props) {
             Optional, off by default. Shown in the app on the day — it is
             not a system notification yet, so nothing will pop up while
             the app is closed.
+          </Text>
+        </>
+      ) : null}
+      {captureKind === "event" ? (
+        <>
+          <TouchableOpacity
+            accessibilityLabel={
+              recursYearly
+                ? "Repeats every year, on — tap to switch off"
+                : "Repeats every year, off — tap to switch on"
+            }
+            accessibilityRole="button"
+            onPress={() => setRecursYearly((r) => !r)}
+            style={[
+              styles.kindButton,
+              recursYearly ? styles.kindButtonActive : undefined,
+              styles.notifyButton,
+            ]}
+          >
+            <Text style={styles.kindText}>
+              {recursYearly ? "✓ " : ""}Repeats every year
+            </Text>
+          </TouchableOpacity>
+          <Text style={styles.body}>
+            For a birthday or anniversary: one event, every year on this
+            day. With Notify me on, it shows in Due today every year on
+            that day.
           </Text>
         </>
       ) : null}

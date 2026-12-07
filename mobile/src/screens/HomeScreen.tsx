@@ -53,6 +53,12 @@ interface Props {
   onOpenGraph: () => void;
   /** kind + whether it is for the centre node ("Just for me"). */
   onCapture: (kind?: CaptureKind, forCentre?: boolean) => void;
+  /** Open the search screen. */
+  onOpenSearch: () => void;
+  /** Open the edit screen for an item, from the given owner's view. */
+  onEdit: (nodeId: string, ownerId: string) => void;
+  /** Called with the Undo label after a delete, so the app can offer Undo. */
+  onDeleted: (label: string) => void;
   refresh: () => void;
   /** Plain-words error when the saved vault could not be read, or "" when it loaded fine. */
   corruptError: string;
@@ -72,6 +78,9 @@ export function HomeScreen({
   onOpenPerson,
   onOpenGraph,
   onCapture,
+  onOpenSearch,
+  onEdit,
+  onDeleted,
   refresh,
   corruptError,
   onRetryLoad,
@@ -92,7 +101,11 @@ export function HomeScreen({
   // was something to scroll past every time. Collapsed, it is one
   // compact row of chips; tap the heading to expand and manage areas.
   const [areasOpen, setAreasOpen] = useState(false);
+  const [confirmRemoveArea, setConfirmRemoveArea] = useState<string | null>(null);
   const [error, setError] = useState("");
+  // Quick capture: one line, saved just for you, to tidy up later.
+  const [quickText, setQuickText] = useState("");
+  const [quickStatus, setQuickStatus] = useState("");
   // Protected export: the password is typed here, used once to lock
   // the ZIP, and never stored anywhere.
   const [exportPassword, setExportPassword] = useState("");
@@ -201,6 +214,9 @@ export function HomeScreen({
   // would never match and the section never appeared.
   const today = todayISO();
   const dueToday = centre ? vaultStore.dueItems(today) : [];
+  // Memories from this day in past years, by happened date.
+  const onThisDay = centre ? vaultStore.onThisDay(today) : [];
+  const quickCaptures = vaultStore.quickCaptures();
 
   function togglePersonArea(areaId: string) {
     setPersonAreaIds((prev) =>
@@ -244,6 +260,26 @@ export function HomeScreen({
     }
   }
 
+  function saveQuickCapture() {
+    setError("");
+    setQuickStatus("");
+    try {
+      vaultStore.addQuickCapture(quickText);
+      setQuickText("");
+      setQuickStatus("Saved just for you — tidy it up below when you have a moment.");
+      refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not save that.");
+    }
+  }
+
+  function removeArea(areaId: string) {
+    const label = vaultStore.deleteNode(areaId);
+    setConfirmRemoveArea(null);
+    onDeleted(label);
+    refresh();
+  }
+
   // Scrollable so nothing is unreachable when the content is taller
   // than the screen: the top/bottom safe-area insets are applied by
   // App, this just lets the content scroll within them.
@@ -266,6 +302,14 @@ export function HomeScreen({
             style={styles.captureButton}
           >
             <Text style={styles.captureText}>Open graph</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            accessibilityLabel="Search your vault"
+            accessibilityRole="button"
+            onPress={onOpenSearch}
+            style={styles.captureButton}
+          >
+            <Text style={styles.captureText}>Search your vault</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -298,6 +342,41 @@ export function HomeScreen({
                         ? "person"
                         : "people"}
                     </Text>
+                    {confirmRemoveArea === branch.id ? (
+                      <>
+                        <Text style={styles.body}>
+                          Removing this area does not remove the people
+                          in it — they just lose this area.
+                        </Text>
+                        <TouchableOpacity
+                          accessibilityLabel={`Remove the area ${branch.title}`}
+                          accessibilityRole="button"
+                          onPress={() => removeArea(branch.id)}
+                          style={styles.removeButton}
+                        >
+                          <Text style={styles.removeText}>
+                            Remove {branch.title}
+                          </Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          accessibilityLabel="Keep this area"
+                          accessibilityRole="button"
+                          onPress={() => setConfirmRemoveArea(null)}
+                          style={styles.removeButton}
+                        >
+                          <Text style={styles.editText}>Keep it</Text>
+                        </TouchableOpacity>
+                      </>
+                    ) : (
+                      <TouchableOpacity
+                        accessibilityLabel={`Remove the area ${branch.title}`}
+                        accessibilityRole="button"
+                        onPress={() => setConfirmRemoveArea(branch.id)}
+                        style={styles.removeButton}
+                      >
+                        <Text style={styles.removeText}>Remove…</Text>
+                      </TouchableOpacity>
+                    )}
                   </View>
                 ))
               )}
@@ -412,6 +491,14 @@ export function HomeScreen({
                           .join(" · "),
                       )}
                     </Text>
+                    <TouchableOpacity
+                      accessibilityLabel={`Edit ${item.title}`}
+                      accessibilityRole="button"
+                      onPress={() => onEdit(item.id, centre.id)}
+                      style={styles.removeButton}
+                    >
+                      <Text style={styles.editText}>Edit</Text>
+                    </TouchableOpacity>
                   </View>
                 ))
               )}
@@ -438,7 +525,18 @@ export function HomeScreen({
                         item,
                         item.date !== "" ? isoToUK(item.date) : "No date yet",
                       )}
+                      {item.recursYearly && item.date !== ""
+                        ? ` · Every year on ${isoToUK(item.date)}`
+                        : ""}
                     </Text>
+                    <TouchableOpacity
+                      accessibilityLabel={`Edit ${item.title}`}
+                      accessibilityRole="button"
+                      onPress={() => onEdit(item.id, centre.id)}
+                      style={styles.removeButton}
+                    >
+                      <Text style={styles.editText}>Edit</Text>
+                    </TouchableOpacity>
                   </View>
                 ))
               )}
@@ -463,11 +561,83 @@ export function HomeScreen({
                     memory={item}
                     detail={centreItemDetail(item, item.note)}
                     onChanged={refresh}
+                    onEdit={(id) => onEdit(id, centre.id)}
                   />
                 ))
               )}
             </>
           ) : null}
+
+          <Text style={styles.section}>Quick capture</Text>
+          <Text style={styles.body}>
+            One line, saved just for you — jot a memory down the moment
+            it happens, then tidy it up below when you have a moment
+            (link people, add a date). Text only — there is no voice
+            recording.
+          </Text>
+          <TextInput
+            accessibilityLabel="Quick capture — one line about a memory"
+            onChangeText={setQuickText}
+            placeholder="Quick capture — what just happened?"
+            placeholderTextColor="#9AA7BD"
+            style={styles.input}
+            value={quickText}
+          />
+          <TouchableOpacity
+            accessibilityLabel="Save this quick capture"
+            accessibilityRole="button"
+            onPress={saveQuickCapture}
+            style={styles.captureButton}
+          >
+            <Text style={styles.captureText}>Save quick capture</Text>
+          </TouchableOpacity>
+          {quickStatus !== "" ? (
+            <Text style={styles.body}>{quickStatus}</Text>
+          ) : null}
+          {quickCaptures.length > 0 ? (
+            <>
+              <Text style={styles.label}>To tidy up</Text>
+              {quickCaptures.map((item) => (
+                <View key={item.id} style={styles.personRow}>
+                  <Text style={styles.personName}>{item.title}</Text>
+                  <Text style={styles.personLine}>Quick capture — not tidied up yet</Text>
+                  <TouchableOpacity
+                    accessibilityLabel={`Tidy up ${item.title}`}
+                    accessibilityRole="button"
+                    onPress={() => onEdit(item.id, centre.id)}
+                    style={styles.removeButton}
+                  >
+                    <Text style={styles.editText}>Tidy up — edit</Text>
+                  </TouchableOpacity>
+                </View>
+              ))}
+            </>
+          ) : null}
+
+          <Text style={styles.section}>On this day</Text>
+          {onThisDay.length === 0 ? (
+            <Text style={styles.body}>
+              Nothing from this day in past years yet. Only memories
+              with a happened date can appear here — add a happened
+              date to a memory and it will show on its anniversary.
+            </Text>
+          ) : (
+            onThisDay.map(({ memory, year, owners }) => (
+              <View key={memory.id} style={styles.personRow}>
+                <Text style={styles.personName}>
+                  {year} — {memory.title}
+                </Text>
+                <Text style={styles.personLine}>
+                  {memory.note !== "" ? `${memory.note} · ` : ""}
+                  {owners
+                    .map((o) =>
+                      centre && o.id === centre.id ? "Just for me" : o.title,
+                    )
+                    .join(", ")}
+                </Text>
+              </View>
+            ))
+          )}
         </>
       ) : (
         <>
@@ -776,6 +946,7 @@ const styles = StyleSheet.create({
   chipRow: { flexDirection: "row", flexWrap: "wrap" },
   chipText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
   error: { color: "#FF9A9A", fontSize: 14, marginTop: 12 },
+  editText: { color: "#9AA7BD", fontSize: 14 },
   input: {
     backgroundColor: "#10182A",
     borderRadius: 12,
@@ -795,6 +966,8 @@ const styles = StyleSheet.create({
     minHeight: 44,
     padding: 12,
   },
+  removeButton: { minHeight: 44, justifyContent: "center", marginTop: 4 },
+  removeText: { color: "#E8836B", fontSize: 14 },
   sectionHeader: { marginTop: 20, minHeight: 44, justifyContent: "center" },
   sectionHeaderRow: {
     alignItems: "center",

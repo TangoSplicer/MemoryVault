@@ -234,6 +234,7 @@ export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
       const parts = [node.date !== "" ? isoToUK(node.date) : "No date yet"];
       if (node.happenedDate !== "") parts.push(`Happened ${isoToUK(node.happenedDate)}`);
       if (node.notify && node.date !== "") parts.push(`Notify on ${isoToUK(node.date)}`);
+      if (node.recursYearly && node.date !== "") parts.push(`Every year on ${isoToUK(node.date)}`);
       return parts.join(" · ");
     }
     if (node.kind === "reminder") {
@@ -245,6 +246,8 @@ export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
     }
     if (node.kind === "memory") {
       const parts = [node.note];
+      if (node.pinned) parts.push("★ Pinned");
+      if (node.tags.length > 0) parts.push(node.tags.join(", "));
       if (node.happenedDate !== "") parts.push(`Happened ${isoToUK(node.happenedDate)}`);
       // Who the memory is linked to — centre ("Just for me") and/or
       // people. A memory linked to someone after it was saved shows
