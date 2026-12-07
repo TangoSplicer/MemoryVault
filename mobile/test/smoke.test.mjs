@@ -44,10 +44,63 @@ test("app entry and screens exist", () => {
     "src/screens/CaptureScreen.tsx",
     "src/screens/GraphScreen.tsx",
     "src/screens/MemoryRow.tsx",
+    "src/screens/EditScreen.tsx",
+    "src/screens/SearchScreen.tsx",
   ]) {
     const text = read(file);
     assert.ok(text.length > 0, file);
   }
+});
+
+test("batch 2: edit, delete with Undo, search, quick capture, on this day, pins, tags, recurring", () => {
+  const store = read("src/lib/store.ts");
+  assert.ok(store.includes("updateNode("), "items must be editable in place");
+  assert.ok(store.includes("deleteNode("), "nodes must be deletable");
+  assert.ok(store.includes("undoLast("), "a delete must be undoable");
+  assert.ok(store.includes("pinMemory("), "a memory must be pinnable");
+  assert.ok(store.includes("addTag("), "a memory must be taggable");
+  assert.ok(store.includes("search("), "the vault must be searchable");
+  assert.ok(store.includes("onThisDay("), "On this day must read happened dates");
+  assert.ok(store.includes("addQuickCapture("), "quick capture must save just for me");
+  assert.ok(store.includes("recursYearly"), "events must be able to repeat yearly");
+  assert.ok(
+    store.includes("one pinned memory per person"),
+    "pinning must be one per person, stated as a rule",
+  );
+  // Old saved vaults (before Batch 2) must still load — the new
+  // fields are defaulted on restore, not required.
+  assert.ok(
+    store.includes("A vault saved before Batch 2"),
+    "restore must fill in Batch 2 defaults for old snapshots",
+  );
+  const app = read("App.tsx");
+  assert.ok(app.includes("SearchScreen"), "App must render the search screen");
+  assert.ok(app.includes("EditScreen"), "App must render the edit screen");
+  assert.ok(app.includes("undoLast"), "App must offer Undo after a delete");
+  assert.ok(
+    app.includes('accessibilityLabel="Search your vault"'),
+    "the tab bar must have a Search tab",
+  );
+  const home = read("src/screens/HomeScreen.tsx");
+  assert.ok(home.includes("Quick capture"), "Home must offer quick capture");
+  assert.ok(home.includes("On this day"), "Home must show On this day");
+  assert.ok(
+    home.includes("Text only — there is no voice"),
+    "quick capture must say plainly it is text only, not voice",
+  );
+  // Voice recording is deliberately not built: no audio library.
+  const pkg = JSON.parse(read("package.json"));
+  assert.ok(!pkg.dependencies["expo-av"], "no voice recording library must be added");
+  assert.ok(
+    !pkg.dependencies["expo-notifications"],
+    "no system notification library must be added in Batch 2",
+  );
+  const edit = read("src/screens/EditScreen.tsx");
+  assert.ok(edit.includes("Delete for everyone"), "a shared delete must say it is for everyone");
+  assert.ok(edit.includes("Remove for"), "a shared delete must offer remove-for-one-only");
+  const search = read("src/screens/SearchScreen.tsx");
+  assert.ok(search.includes("allTags"), "search must list tags");
+  assert.ok(search.includes("Search your vault"), "search must be one plain entry point");
 });
 
 test("batch 1 libraries are installed: AsyncStorage, local auth, file system, sharing", () => {
