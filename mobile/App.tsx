@@ -6,9 +6,11 @@ import {
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
 import { CaptureScreen } from "./src/screens/CaptureScreen";
+import { EditScreen } from "./src/screens/EditScreen";
 import { GraphScreen } from "./src/screens/GraphScreen";
 import { HomeScreen } from "./src/screens/HomeScreen";
 import { PersonScreen } from "./src/screens/PersonScreen";
+import { SearchScreen } from "./src/screens/SearchScreen";
 import { vaultStore } from "./src/lib/store";
 import { appStorage } from "./src/lib/async-storage";
 import {
@@ -75,6 +77,11 @@ function Shell() {
     biometricGate: false,
   });
   const [exportHistory, setExportHistory] = useState<ExportRecord[]>([]);
+  // Undo banner after a delete: the label for what was removed, and
+  // a 30-second window to put it back. The store holds the removed
+  // pieces (one slot — a new delete replaces it), and Undo is only
+  // offered in this session, never after a restart.
+  const [undoNotice, setUndoNotice] = useState<string | null>(null);
 
   useEffect(() => {
     // Every mutation schedules a durable save in the store; this
@@ -140,6 +147,26 @@ function Shell() {
     setCorruptError("");
     refresh();
   }
+
+  /** A delete just happened: show the Undo banner for 30 seconds. */
+  function showUndo(label: string) {
+    setUndoNotice(label);
+    setScreen({ name: "home" });
+    refresh();
+  }
+
+  function doUndo() {
+    vaultStore.undoLast();
+    setUndoNotice(null);
+    refresh();
+  }
+
+  // The Undo banner is a short window, not forever.
+  useEffect(() => {
+    if (undoNotice === null) return;
+    const timer = setTimeout(() => setUndoNotice(null), 30000);
+    return () => clearTimeout(timer);
+  }, [undoNotice]);
 
   async function retryLoad() {
     const load = await vaultStore.loadFromStorage();
@@ -207,6 +234,11 @@ function Shell() {
           onCapture={(kind, forCentre) =>
             openCapture(undefined, kind, forCentre)
           }
+          onOpenSearch={() => setScreen({ name: "search" })}
+          onEdit={(nodeId, ownerId) =>
+            setScreen({ name: "edit", nodeId, ownerId })
+          }
+          onDeleted={showUndo}
           refresh={refresh}
           corruptError={corruptError}
           onRetryLoad={retryLoad}
@@ -224,11 +256,33 @@ function Shell() {
           onOpenHome={() => setScreen({ name: "home" })}
         />
       )}
+      {screen.name === "search" && (
+        <SearchScreen
+          initialQuery={screen.query}
+          onOpenPerson={(personId) => setScreen({ name: "person", personId })}
+          onOpenHome={() => setScreen({ name: "home" })}
+        />
+      )}
       {screen.name === "person" && (
         <PersonScreen
           personId={screen.personId}
           onBack={() => setScreen({ name: "home" })}
           onCapture={(personId, kind) => openCapture(personId, kind)}
+          onEdit={(nodeId, ownerId) =>
+            setScreen({ name: "edit", nodeId, ownerId })
+          }
+          onDeleted={showUndo}
+        />
+      )}
+      {screen.name === "edit" && (
+        <EditScreen
+          nodeId={screen.nodeId}
+          ownerId={screen.ownerId}
+          onDone={() => {
+            refresh();
+            setScreen({ name: "home" });
+          }}
+          onDeleted={showUndo}
         />
       )}
       {screen.name === "capture" && (
@@ -242,6 +296,19 @@ function Shell() {
           }}
         />
       )}
+      {undoNotice !== null ? (
+        <View style={styles.undoBanner}>
+          <Text style={styles.undoText}>{undoNotice}.</Text>
+          <TouchableOpacity
+            accessibilityLabel="Undo the delete"
+            accessibilityRole="button"
+            onPress={doUndo}
+            style={styles.undoButton}
+          >
+            <Text style={styles.buttonText}>Undo</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
       <View
         style={[
           styles.tabBar,
@@ -263,6 +330,14 @@ function Shell() {
           style={styles.tabButton}
         >
           <Text style={styles.tabText}>Graph</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          accessibilityLabel="Search your vault"
+          accessibilityRole="button"
+          onPress={() => setScreen({ name: "search" })}
+          style={styles.tabButton}
+        >
+          <Text style={styles.tabText}>Search</Text>
         </TouchableOpacity>
         <TouchableOpacity
           accessibilityLabel="Add a memory, event or reminder"
@@ -305,4 +380,22 @@ const styles = StyleSheet.create({
   },
   tabText: { color: "#FFFFFF", fontSize: 16, fontWeight: "600" },
   title: { color: "#FFFFFF", fontSize: 28, fontWeight: "700" },
+  undoBanner: {
+    alignItems: "center",
+    backgroundColor: "#2A4A7F",
+    borderRadius: 12,
+    flexDirection: "row",
+    justifyContent: "space-between",
+    marginHorizontal: 12,
+    marginTop: 8,
+    padding: 12,
+  },
+  undoButton: {
+    backgroundColor: "#10182A",
+    borderRadius: 12,
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 16,
+  },
+  undoText: { color: "#FFFFFF", fontSize: 14, flex: 1, marginRight: 8 },
 });
