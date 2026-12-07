@@ -40,6 +40,7 @@ import {
   validateSnapshot,
   VAULT_KEY,
 } from "./persistence.ts";
+import { todayISO } from "./dates.ts";
 
 /**
  * Relationship labels offered as suggestions — suggestions only,
@@ -68,6 +69,14 @@ export interface ItemOptions {
   happenedDate?: string;
   /** Optional notification on `date`, off by default. */
   notify?: boolean;
+  /** Pin a memory to the top of its owner's quick view. Memories only. */
+  pinned?: boolean;
+  /** Plain-text tags on a memory. Memories only. */
+  tags?: string[];
+  /** An event that repeats every year on the same day/month. Events only. */
+  recursYearly?: boolean;
+  /** Saved through Quick capture, not yet tidied up. Memories only. */
+  quickCapture?: boolean;
 }
 
 function validDate(value: string): boolean {
@@ -88,6 +97,37 @@ function checkDates(date = "", happenedDate = ""): void {
 
 function numericId(id: string): number {
   return Number(id.replace(/^n/, "")) || 0;
+}
+
+/**
+ * What an event sorts by: its date, or — for a yearly recurring
+ * event — its next occurrence (this year if it has not happened yet,
+ * otherwise next year), so a birthday in January does not sit below
+ * a one-off event in December just because its stored year is old.
+ * Undated events sort last.
+ */
+function eventSortKey(node: VaultNode, today: string): string {
+  if (node.date === "") return "9999-99-99";
+  if (node.kind === "event" && node.recursYearly) {
+    const monthDay = node.date.slice(5);
+    const thisYear = `${today.slice(0, 4)}-${monthDay}`;
+    return thisYear >= today
+      ? thisYear
+      : `${Number(today.slice(0, 4)) + 1}-${monthDay}`;
+  }
+  return node.date;
+}
+
+function sortEvents(events: VaultNode[]): void {
+  const today = todayISO();
+  events.sort((a, b) => eventSortKey(a, today).localeCompare(eventSortKey(b, today)));
+}
+
+/** Pinned memories first, then newest first. */
+function sortMemories(memories: VaultNode[]): void {
+  memories.sort(
+    (a, b) => Number(b.pinned) - Number(a.pinned) || numericId(b.id) - numericId(a.id),
+  );
 }
 
 /** What loading the saved vault found. "corrupt" means the saved value could not be read — it is left untouched and saving is blocked. */
@@ -235,7 +275,21 @@ export class VaultStore {
     validateSnapshot(snapshot);
     this.restoring = true;
     try {
-      this.nodes = new Map(snapshot.nodes.map((n) => [n.id, { ...n }]));
+      // A vault saved before Batch 2 has no pinned/tags/recursYearly/
+      // quickCapture fields — fill in the defaults instead of
+      // leaving them undefined, so old saved vaults still load.
+      this.nodes = new Map(
+        snapshot.nodes.map((n) => [
+          n.id,
+          {
+            ...n,
+            pinned: n.pinned ?? false,
+            tags: Array.isArray(n.tags) ? [...n.tags] : [],
+            recursYearly: n.recursYearly ?? false,
+            quickCapture: n.quickCapture ?? false,
+          },
+        ]),
+      );
       this.edges = snapshot.edges.map((e) => ({ ...e }));
       this.relationshipList = snapshot.relationships.map((r) => ({ ...r }));
       this.nextId = snapshot.nextId;
@@ -272,6 +326,10 @@ export class VaultStore {
       date,
       happenedDate: options.happenedDate ?? "",
       notify: options.notify ?? false,
+      pinned: options.pinned ?? false,
+      tags: options.tags ? [...options.tags] : [],
+      recursYearly: options.recursYearly ?? false,
+      quickCapture: options.quickCapture ?? false,
     });
     this.changed();
     return id;
@@ -749,23 +807,21 @@ export class VaultStore {
       else if (child.kind === "event") view.events.push(child);
       else if (child.kind === "reminder") view.reminders.push(child);
     }
-    view.events.sort((a, b) => {
-      if (a.date === "" && b.date === "") return 0;
-      if (a.date === "") return 1;
-      if (b.date === "") return -1;
-      return a.date.localeCompare(b.date);
-    });
-    view.memories.sort((a, b) => numericId(b.id) - numericId(a.id));
+    sortEvents(view.events);
+    sortMemories(view.memories);
     return view;
   }
 
   /**
    * Items to surface on a given date (ISO YYYY-MM-DD): reminders and
    * events with notifications switched on whose date is that day.
-   * Callers pass the LOCAL today (see `todayISO` in lib/dates) — the
-   * old UTC date could be a different day from the phone's date.
-   * This is the in-app reminder surface — the app shows these when
-   * it is opened, because no system notification is scheduled yet.
+   * A recurring event (a birthday, say) is due every year on the
+   * same day/month, when its notification is on — the stored year
+   * does not matter. Callers pass the LOCAL today (see `todayISO`
+   * in lib/dates) — the old UTC date could be a different day from
+   * the phone's date. This is the in-app reminder surface — the app
+   * shows these when it is opened, because no system notification
+   * is scheduled yet.
    */
   dueItems(onDate: string): {
     item: VaultNode;
@@ -777,11 +833,17 @@ export class VaultStore {
       if (
         (node.kind !== "reminder" && node.kind !== "event") ||
         !node.notify ||
-        node.date === "" ||
-        node.date !== onDate
+        node.date === ""
       ) {
         continue;
       }
+      // Recurring events match on day/month in any year; everything
+      // else matches on the exact date.
+      const isDue =
+        node.kind === "event" && node.recursYearly
+          ? node.date.slice(5) === onDate.slice(5)
+          : node.date === onDate;
+      if (!isDue) continue;
       const owners = this.allEdges()
         .filter((e) => e.to === node.id)
         .map((e) => this.nodes.get(e.from))
@@ -817,13 +879,8 @@ export class VaultStore {
       else if (child.kind === "event") view.events.push(child);
       else if (child.kind === "reminder") view.reminders.push(child);
     }
-    view.events.sort((a, b) => {
-      if (a.date === "" && b.date === "") return 0;
-      if (a.date === "") return 1;
-      if (b.date === "") return -1;
-      return a.date.localeCompare(b.date);
-    });
-    view.memories.sort((a, b) => numericId(b.id) - numericId(a.id));
+    sortEvents(view.events);
+    sortMemories(view.memories);
     return view;
   }
 
@@ -999,26 +1056,456 @@ export class VaultStore {
    * refused, not silently saved: link someone else first.
    */
   unlinkMemoryFromOwner(memoryId: string, ownerId: string): boolean {
-    const memory = this.nodes.get(memoryId);
-    if (!memory || memory.kind !== "memory") {
-      throw new Error("That memory is not in the vault.");
+    return this.unlinkItemFromOwner(memoryId, ownerId);
+  }
+
+  // --- Batch 2: edit, delete with Undo, pins, tags, search, On this day, quick capture ---
+
+  /** Who an item (memory, event or reminder) is linked to: the centre node and/or people. */
+  itemOwners(itemId: string): VaultNode[] {
+    const item = this.nodes.get(itemId);
+    if (!item) {
+      throw new Error("That item is not in the vault.");
     }
-    const owners = this.memoryOwners(memoryId);
+    return this.allEdges()
+      .filter((e) => e.to === itemId)
+      .map((e) => this.nodes.get(e.from))
+      .filter(
+        (n): n is VaultNode =>
+          n !== undefined && (n.kind === "centre" || n.kind === "person"),
+      );
+  }
+
+  /**
+   * Edit a memory, event or reminder in place — fix a typo, change
+   * a date, change the note, switch the notification or the yearly
+   * repeat on or off. Owners are not changed here: a memory's owners
+   * are managed from its own row ("Who is in this memory?"), and an
+   * event's owners cannot be changed after creation. The same
+   * validation as creation applies: a title is needed, dates must be
+   * real DD/MM/YYYY dates, and a notification needs a date.
+   */
+  updateNode(
+    id: string,
+    patch: {
+      title?: string;
+      note?: string;
+      date?: string;
+      happenedDate?: string;
+      notify?: boolean;
+      recursYearly?: boolean;
+      tags?: string[];
+      quickCapture?: boolean;
+    },
+  ): void {
+    const node = this.nodes.get(id);
+    if (!node) {
+      throw new Error("That item is not in the vault.");
+    }
+    if (node.kind !== "memory" && node.kind !== "event" && node.kind !== "reminder") {
+      throw new Error("Only memories, events and things to remember can be edited here.");
+    }
+    const title = patch.title !== undefined ? patch.title.trim() : node.title;
+    if (title === "") {
+      throw new Error("A title is needed before anything can be saved.");
+    }
+    const date = patch.date !== undefined ? patch.date : node.date;
+    const happenedDate =
+      patch.happenedDate !== undefined ? patch.happenedDate : node.happenedDate;
+    checkDates(date, happenedDate);
+    const notify = patch.notify !== undefined ? patch.notify : node.notify;
+    if (notify && date === "" && node.kind !== "memory") {
+      throw new Error(
+        "Pick a date to be notified on, or switch the notification off.",
+      );
+    }
+    if (patch.recursYearly !== undefined && patch.recursYearly && node.kind !== "event") {
+      throw new Error("Only events can repeat every year.");
+    }
+    if (node.kind === "memory" && date !== "") {
+      throw new Error("A memory has no date of its own — use the happened date instead.");
+    }
+    this.nodes.set(id, {
+      ...node,
+      title,
+      note: patch.note !== undefined ? patch.note : node.note,
+      date,
+      happenedDate,
+      notify,
+      recursYearly:
+        patch.recursYearly !== undefined ? patch.recursYearly : node.recursYearly,
+      tags: patch.tags !== undefined ? [...patch.tags] : node.tags,
+      quickCapture:
+        patch.quickCapture !== undefined ? patch.quickCapture : node.quickCapture,
+    });
+    this.changed();
+  }
+
+  /** The last deletion, held so it can be undone. One slot only — a new delete replaces it. Not persisted: Undo only works in this session. */
+  private lastUndo: {
+    label: string;
+    nodes: VaultNode[];
+    edges: Edge[];
+    relationships: Relationship[];
+  } | null = null;
+
+  /** Plain-words label for what the last delete removed, or null when there is nothing to undo. */
+  get undoLabel(): string | null {
+    return this.lastUndo ? this.lastUndo.label : null;
+  }
+
+  private captureUndo(
+    label: string,
+    nodes: VaultNode[],
+    edges: Edge[],
+    relationships: Relationship[],
+  ): void {
+    this.lastUndo = {
+      label,
+      nodes: nodes.map((n) => ({ ...n, tags: [...n.tags] })),
+      edges: edges.map((e) => ({ ...e })),
+      relationships: relationships.map((r) => ({ ...r })),
+    };
+  }
+
+  /**
+   * Undo the last delete (or unlink). Restores exactly what was
+   * removed — the same nodes, edges and relationships, with the same
+   * ids — and returns its label. Returns null when there is nothing
+   * to undo. Anything added since the delete keeps its own ids, so
+   * nothing is ever overwritten by the restore.
+   */
+  undoLast(): string | null {
+    if (!this.lastUndo) return null;
+    const { label, nodes, edges, relationships } = this.lastUndo;
+    this.lastUndo = null;
+    for (const node of nodes) {
+      if (!this.nodes.has(node.id)) {
+        this.nodes.set(node.id, { ...node, tags: [...node.tags] });
+      }
+    }
+    for (const edge of edges) {
+      if (
+        this.nodes.has(edge.from) &&
+        this.nodes.has(edge.to) &&
+        !this.edges.some((e) => e.from === edge.from && e.to === edge.to)
+      ) {
+        this.edges.push({ ...edge });
+      }
+    }
+    for (const relationship of relationships) {
+      if (!this.relationshipList.some((r) => r.id === relationship.id)) {
+        this.relationshipList.push({ ...relationship });
+      }
+    }
+    this.changed();
+    return label;
+  }
+
+  /**
+   * Delete a node. What goes depends on what it is:
+   * - A memory, event or reminder: the item itself and its links.
+   *   A shared item is deleted for everyone — the confirmation in
+   *   the UI must say so, and offer "remove for one person only"
+   *   instead (see `unlinkItemFromOwner`).
+   * - A person: the person, their relationships, and the items that
+   *   belonged only to them. Items shared with anyone else stay —
+   *   only that person's link to them is removed.
+   * - An area: the area itself; people in it stay, they just lose
+   *   that area.
+   * The centre node cannot be deleted. Every delete can be undone
+   * (see `undoLast`) — the removed pieces are kept until the next
+   * delete. Returns a plain-words label for the Undo button.
+   */
+  deleteNode(id: string): string {
+    const node = this.nodes.get(id);
+    if (!node) {
+      throw new Error("That item is not in the vault.");
+    }
+    if (node.kind === "centre") {
+      throw new Error("The centre node cannot be deleted — it is you.");
+    }
+    const removedNodes: VaultNode[] = [node];
+    let removedEdges = this.edges.filter((e) => e.from === id || e.to === id);
+    let removedRelationships: Relationship[] = [];
+    let label: string;
+    if (node.kind === "person") {
+      // Items that belonged only to this person go too; shared
+      // items stay for their other owners.
+      const soleItems = this.childrenOf(id).filter(
+        (child) =>
+          (child.kind === "memory" ||
+            child.kind === "event" ||
+            child.kind === "reminder") &&
+          this.itemOwners(child.id).length === 1,
+      );
+      removedNodes.push(...soleItems);
+      const removedIds = new Set(removedNodes.map((n) => n.id));
+      removedEdges = this.edges.filter(
+        (e) => removedIds.has(e.from) || removedIds.has(e.to),
+      );
+      removedRelationships = this.relationshipList.filter(
+        (r) => r.fromId === id || r.toId === id,
+      );
+      label = `Deleted ${node.title}${
+        soleItems.length > 0
+          ? ` and ${soleItems.length} ${soleItems.length === 1 ? "item" : "items"} that belonged only to them`
+          : ""
+      }`;
+    } else if (node.kind === "branch") {
+      label = `Deleted the area ${node.title}`;
+    } else {
+      label = `Deleted ${node.title}`;
+    }
+    this.captureUndo(label, removedNodes, removedEdges, removedRelationships);
+    const removedIds = new Set(removedNodes.map((n) => n.id));
+    for (const removedId of removedIds) {
+      this.nodes.delete(removedId);
+    }
+    this.edges = this.edges.filter(
+      (e) => !removedIds.has(e.from) && !removedIds.has(e.to),
+    );
+    this.relationshipList = this.relationshipList.filter(
+      (r) => !removedIds.has(r.fromId) && !removedIds.has(r.toId),
+    );
+    this.changed();
+    return label;
+  }
+
+  /**
+   * Remove one owner's link from a memory or an event — the "remove
+   * for this person only" choice when deleting a shared item, so it
+   * stays for everyone else. Reminders are single-owner and cannot
+   * be unlinked; delete them instead. Removing the last owner is
+   * refused, not silently saved: delete the item itself instead.
+   * Can be undone (see `undoLast`).
+   */
+  unlinkItemFromOwner(itemId: string, ownerId: string): boolean {
+    const item = this.nodes.get(itemId);
+    if (!item || (item.kind !== "memory" && item.kind !== "event")) {
+      throw new Error(
+        "Only a memory or an event can be unlinked from a person — a thing to remember has one owner; delete it instead.",
+      );
+    }
+    const owners = this.itemOwners(itemId);
     if (!owners.some((o) => o.id === ownerId)) {
       return false;
     }
     if (owners.length <= 1) {
       throw new Error(
-        "A memory needs at least one person — link someone else to it first.",
+        item.kind === "memory"
+          ? "A memory needs at least one person — link someone else to it first."
+          : "An event needs at least one person — delete the event itself instead.",
       );
     }
     const index = this.edges.findIndex(
-      (e) => e.from === ownerId && e.to === memoryId,
+      (e) => e.from === ownerId && e.to === itemId,
     );
     if (index === -1) return false;
-    this.edges.splice(index, 1);
+    const [edge] = this.edges.splice(index, 1);
+    const owner = owners.find((o) => o.id === ownerId);
+    this.captureUndo(
+      `Removed ${item.title} for ${owner ? owner.title : "that person"}`,
+      [],
+      [edge],
+      [],
+    );
     this.changed();
     return true;
+  }
+
+  /**
+   * Pin a memory to the top of its owner's quick view. Rule: at
+   * most one pinned memory per person — pinning another memory for
+   * that person unpins the first. A shared memory pinned for one
+   * owner is pinned for all of them, because it is one node.
+   * Memories only.
+   */
+  pinMemory(memoryId: string): void {
+    const memory = this.nodes.get(memoryId);
+    if (!memory || memory.kind !== "memory") {
+      throw new Error("Only a memory can be pinned.");
+    }
+    const owners = new Set(this.itemOwners(memoryId).map((o) => o.id));
+    for (const node of this.nodes.values()) {
+      if (
+        node.kind === "memory" &&
+        node.pinned &&
+        node.id !== memoryId &&
+        this.itemOwners(node.id).some((o) => owners.has(o.id))
+      ) {
+        node.pinned = false;
+      }
+    }
+    memory.pinned = true;
+    this.changed();
+  }
+
+  /** Unpin a memory. Memories only. */
+  unpinMemory(memoryId: string): void {
+    const memory = this.nodes.get(memoryId);
+    if (!memory || memory.kind !== "memory") {
+      throw new Error("Only a memory can be unpinned.");
+    }
+    memory.pinned = false;
+    this.changed();
+  }
+
+  /** Clean a user-typed tag: trimmed, single spaces, 1–30 characters. */
+  private cleanTag(tag: string): string {
+    const clean = tag.trim().replace(/\s+/g, " ");
+    if (clean === "") {
+      throw new Error("Type a tag first — e.g. holiday.");
+    }
+    if (clean.length > 30) {
+      throw new Error("Keep a tag to 30 characters or fewer.");
+    }
+    return clean;
+  }
+
+  /**
+   * Add a tag to a memory. Memories only. The same tag twice (in
+   * any casing) is refused — tags are matched without caring about
+   * case, so "Holiday" and "holiday" are one tag.
+   */
+  addTag(memoryId: string, tag: string): void {
+    const memory = this.nodes.get(memoryId);
+    if (!memory || memory.kind !== "memory") {
+      throw new Error("Only a memory can be tagged.");
+    }
+    const clean = this.cleanTag(tag);
+    if (memory.tags.some((t) => t.toLowerCase() === clean.toLowerCase())) {
+      throw new Error(`"${clean}" is already on this memory.`);
+    }
+    memory.tags.push(clean);
+    this.changed();
+  }
+
+  /** Remove a tag from a memory. Returns false when it was not there. */
+  removeTag(memoryId: string, tag: string): boolean {
+    const memory = this.nodes.get(memoryId);
+    if (!memory || memory.kind !== "memory") {
+      throw new Error("Only a memory can be tagged.");
+    }
+    const index = memory.tags.findIndex(
+      (t) => t.toLowerCase() === tag.trim().toLowerCase(),
+    );
+    if (index === -1) return false;
+    memory.tags.splice(index, 1);
+    this.changed();
+    return true;
+  }
+
+  /** Every tag in the vault, with how many memories carry it — most used first. Nothing is pre-filled. */
+  allTags(): { tag: string; count: number }[] {
+    const counts = new Map<string, { tag: string; count: number }>();
+    for (const node of this.nodes.values()) {
+      if (node.kind !== "memory") continue;
+      for (const tag of node.tags) {
+        const key = tag.toLowerCase();
+        const entry = counts.get(key) ?? { tag, count: 0 };
+        entry.count += 1;
+        counts.set(key, entry);
+      }
+    }
+    return [...counts.values()].sort(
+      (a, b) => b.count - a.count || a.tag.localeCompare(b.tag),
+    );
+  }
+
+  /** Every memory carrying a tag (any casing). Newest first. */
+  memoriesWithTag(tag: string): VaultNode[] {
+    const clean = tag.trim().toLowerCase();
+    return this.allNodes().filter(
+      (n) =>
+        n.kind === "memory" &&
+        n.tags.some((t) => t.toLowerCase() === clean),
+    );
+  }
+
+  /** Memories saved through Quick capture that have not been tidied up yet. Newest first. */
+  quickCaptures(): VaultNode[] {
+    return this.allNodes()
+      .filter((n) => n.kind === "memory" && n.quickCapture)
+      .sort((a, b) => numericId(b.id) - numericId(a.id));
+  }
+
+  /**
+   * Save a memory fast, just for me: one line of text, nothing else
+   * to fill in. It lands in the Quick captures list on Home, flagged
+   * so it can be tidied up later — link people, add a date — through
+   * the normal edit flow. Text only: there is no voice recording
+   * (see the Quick capture section on Home, which says so plainly).
+   */
+  addQuickCapture(title: string): string {
+    const centre = this.centre();
+    if (!centre) {
+      throw new Error("Set up your centre node first.");
+    }
+    return this.addLinkedToOwners([centre.id], "memory", title, "", "", "has", {
+      quickCapture: true,
+    });
+  }
+
+  /**
+   * Search across titles, notes and tags — memories, events and
+   * things to remember, plus people by name. Plain text, case
+   * insensitive, on the phone, offline, over the vault as it is.
+   * Each hit says who it belongs to (a person, or Just for me), so
+   * a tap can open it where it lives.
+   */
+  search(query: string): { node: VaultNode; owners: VaultNode[] }[] {
+    const clean = query.trim().toLowerCase();
+    if (clean === "") return [];
+    const hits: { node: VaultNode; owners: VaultNode[] }[] = [];
+    for (const node of this.allNodes()) {
+      if (
+        node.kind !== "memory" &&
+        node.kind !== "event" &&
+        node.kind !== "reminder" &&
+        node.kind !== "person"
+      ) {
+        continue;
+      }
+      const haystack = [
+        node.title,
+        node.note,
+        ...(node.kind === "memory" ? node.tags : []),
+      ]
+        .join(" ")
+        .toLowerCase();
+      if (!haystack.includes(clean)) continue;
+      const owners =
+        node.kind === "person" ? [] : this.itemOwners(node.id);
+      hits.push({ node, owners });
+    }
+    return hits;
+  }
+
+  /**
+   * "On this day": memories whose happened date falls on today's
+   * day and month in a past year, newest year first. Only memories
+   * with a happened date can appear here — one with no happened
+   * date has no day to match, and is left out (the Home section
+   * says so). Each hit carries the year it happened.
+   */
+  onThisDay(today: string): { memory: VaultNode; year: number; owners: VaultNode[] }[] {
+    const monthDay = today.slice(5);
+    const year = Number(today.slice(0, 4));
+    return this.allNodes()
+      .filter(
+        (n) =>
+          n.kind === "memory" &&
+          n.happenedDate !== "" &&
+          n.happenedDate.slice(5) === monthDay &&
+          Number(n.happenedDate.slice(0, 4)) < year,
+      )
+      .map((memory) => ({
+        memory,
+        year: Number(memory.happenedDate.slice(0, 4)),
+        owners: this.itemOwners(memory.id),
+      }))
+      .sort((a, b) => b.year - a.year);
   }
 }
 

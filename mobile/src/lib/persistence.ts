@@ -50,6 +50,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isNode(value: unknown): value is VaultNode {
   if (!isRecord(value)) return false;
+  // The Batch 2 fields (pinned, tags, recursYearly, quickCapture)
+  // are optional here: a vault saved before Batch 2 has none of
+  // them, and it must still load — restoreSnapshot fills in the
+  // defaults. When they are present they must be the right shape.
+  const newFieldsOk =
+    (value.pinned === undefined || typeof value.pinned === "boolean") &&
+    (value.tags === undefined ||
+      (Array.isArray(value.tags) &&
+        value.tags.every((t) => typeof t === "string"))) &&
+    (value.recursYearly === undefined ||
+      typeof value.recursYearly === "boolean") &&
+    (value.quickCapture === undefined ||
+      typeof value.quickCapture === "boolean");
   return (
     typeof value.id === "string" &&
     value.id !== "" &&
@@ -59,7 +72,8 @@ function isNode(value: unknown): value is VaultNode {
     typeof value.note === "string" &&
     typeof value.date === "string" &&
     typeof value.happenedDate === "string" &&
-    typeof value.notify === "boolean"
+    typeof value.notify === "boolean" &&
+    newFieldsOk
   );
 }
 

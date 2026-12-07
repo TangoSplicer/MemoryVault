@@ -43,6 +43,32 @@ export interface VaultNode {
    * docs; do not present it as a system alarm.
    */
   notify: boolean;
+  /**
+   * Pinned to the top of its owner's quick view. Memories only.
+   * Rule: at most one pinned memory per person — pinning another
+   * memory for that person unpins the first (see `pinMemory` in
+   * the store). A shared memory pinned for one owner is pinned for
+   * all of them, because it is one node, not a copy.
+   */
+  pinned: boolean;
+  /**
+   * Plain-text tags on a memory, e.g. "holiday", "firsts". Memories
+   * only. Typed by the user, never pre-filled; search picks them up.
+   */
+  tags: string[];
+  /**
+   * An event that repeats every year on the same day/month, e.g. a
+   * birthday. One node with a rule, not a copy per year. Events only.
+   * With the notification on, it shows in "Due today" every year on
+   * that day; it is still in-app only, not a system notification.
+   */
+  recursYearly: boolean;
+  /**
+   * True when this memory was saved through Quick capture and has
+   * not been tidied up yet. Memories only. Editing it clears the
+   * flag — once it has been tidied, it is just a memory.
+   */
+  quickCapture: boolean;
 }
 
 export interface Edge {
@@ -156,4 +182,8 @@ export type Screen =
   | { name: "home" }
   | { name: "graph" }
   | { name: "person"; personId: string }
-  | { name: "capture"; personId?: string; kind?: CaptureKind; forCentre?: boolean };
+  | { name: "capture"; personId?: string; kind?: CaptureKind; forCentre?: boolean }
+  /** Search across titles, notes and tags. `query` pre-fills the search, e.g. from a tag chip. */
+  | { name: "search"; query?: string }
+  /** Edit an existing memory, event or reminder. `ownerId` is whose quick view it was opened from, so a shared item can be removed for that person only. */
+  | { name: "edit"; nodeId: string; ownerId?: string };
