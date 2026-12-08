@@ -8,7 +8,7 @@ import {
   View,
 } from "react-native";
 import { vaultStore } from "../lib/store";
-import { isoToUK, todayISO } from "../lib/dates";
+import { isoToUK, todayISO, ukToISO } from "../lib/dates";
 import { AREA_SUGGESTIONS } from "../lib/graph";
 import { appStorage } from "../lib/async-storage";
 import {
@@ -103,8 +103,15 @@ export function HomeScreen({
   const [areasOpen, setAreasOpen] = useState(false);
   const [confirmRemoveArea, setConfirmRemoveArea] = useState<string | null>(null);
   const [error, setError] = useState("");
-  // Quick capture: one line, saved just for you, to tidy up later.
+  // Quick capture: one line, saved fast, to tidy up later. Who it
+  // is for, what kind it is and a date can all be picked here, in
+  // the one entry — without opening the full Capture form.
   const [quickText, setQuickText] = useState("");
+  const [quickKind, setQuickKind] = useState<CaptureKind>("memory");
+  const [quickCentre, setQuickCentre] = useState(true);
+  const [quickPersonIds, setQuickPersonIds] = useState<string[]>([]);
+  const [quickDate, setQuickDate] = useState("");
+  const [quickNotify, setQuickNotify] = useState(false);
   const [quickStatus, setQuickStatus] = useState("");
   // Protected export: the password is typed here, used once to lock
   // the ZIP, and never stored anywhere.
@@ -260,13 +267,63 @@ export function HomeScreen({
     }
   }
 
+  function toggleQuickPerson(personId: string) {
+    if (quickKind === "reminder") {
+      // A thing to remember belongs to one person: picking one
+      // replaces the current owner; tapping it again goes back to
+      // Just for me.
+      if (quickPersonIds.includes(personId)) {
+        setQuickPersonIds([]);
+        setQuickCentre(true);
+      } else {
+        setQuickPersonIds([personId]);
+        setQuickCentre(false);
+      }
+      return;
+    }
+    setQuickPersonIds((prev) =>
+      prev.includes(personId)
+        ? prev.filter((id) => id !== personId)
+        : [...prev, personId],
+    );
+  }
+
+  function toggleQuickCentre() {
+    if (quickKind === "reminder") {
+      setQuickCentre(true);
+      setQuickPersonIds([]);
+      return;
+    }
+    setQuickCentre((c) => !c);
+  }
+
   function saveQuickCapture() {
     setError("");
     setQuickStatus("");
     try {
-      vaultStore.addQuickCapture(quickText);
+      if (!centre) {
+        throw new Error("Set up your centre node first.");
+      }
+      // Dates are typed DD/MM/YYYY and converted to ISO here — a
+      // bad date throws a plain-words error instead of saving
+      // something that can never match. For a memory the date is
+      // the happened date; for an event or a reminder it is the
+      // date itself.
+      const isoDate = ukToISO(quickDate);
+      const ownerIds = [
+        ...(quickCentre ? [centre.id] : []),
+        ...quickPersonIds,
+      ];
+      vaultStore.addQuickCapture(quickText, {
+        kind: quickKind,
+        ownerIds,
+        date: isoDate,
+        notify: quickKind === "memory" ? false : quickNotify,
+      });
       setQuickText("");
-      setQuickStatus("Saved just for you — tidy it up below when you have a moment.");
+      setQuickDate("");
+      setQuickNotify(false);
+      setQuickStatus("Saved — tidy it up below when you have a moment.");
       refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not save that.");
@@ -570,10 +627,9 @@ export function HomeScreen({
 
           <Text style={styles.section}>Quick capture</Text>
           <Text style={styles.body}>
-            One line, saved just for you — jot a memory down the moment
-            it happens, then tidy it up below when you have a moment
-            (link people, add a date). Text only — there is no voice
-            recording.
+            One line, saved fast — pick who it is for, what it is,
+            and a date if it needs one, then tidy it up below when
+            you have a moment (link people, add a date). Text only — there is no voice recording.
           </Text>
           <TextInput
             accessibilityLabel="Quick capture — one line about a memory"
@@ -583,6 +639,122 @@ export function HomeScreen({
             style={styles.input}
             value={quickText}
           />
+          <Text style={styles.label}>What is it?</Text>
+          <View style={styles.chipRow}>
+            {(
+              [
+                ["memory", "Memory"],
+                ["event", "Event"],
+                ["reminder", "Thing to remember"],
+              ] as [CaptureKind, string][]
+            ).map(([kind, label]) => (
+              <TouchableOpacity
+                key={kind}
+                accessibilityLabel={
+                  quickKind === kind
+                    ? `${label}, selected for quick capture`
+                    : `Quick capture as ${label}`
+                }
+                accessibilityRole="button"
+                onPress={() => {
+                  setQuickKind(kind);
+                  // A reminder is single-owner: if more than one
+                  // person was picked, keep Just for me only.
+                  if (
+                    kind === "reminder" &&
+                    quickPersonIds.length + (quickCentre ? 1 : 0) > 1
+                  ) {
+                    setQuickPersonIds([]);
+                    setQuickCentre(true);
+                  }
+                  setQuickNotify(false);
+                }}
+                style={[
+                  styles.chip,
+                  quickKind === kind ? styles.chipOn : undefined,
+                ]}
+              >
+                <Text style={styles.chipText}>
+                  {quickKind === kind ? "✓ " : ""}
+                  {label}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+          <Text style={styles.label}>
+            Who is it for?
+            {quickKind === "reminder"
+              ? " (one person only)"
+              : " (tap more than one)"}
+          </Text>
+          <View style={styles.chipRow}>
+            <TouchableOpacity
+              accessibilityLabel={
+                quickCentre
+                  ? "Just for me, selected for quick capture"
+                  : "Quick capture just for me"
+              }
+              accessibilityRole="button"
+              onPress={toggleQuickCentre}
+              style={[
+                styles.chip,
+                quickCentre ? styles.chipOn : undefined,
+              ]}
+            >
+              <Text style={styles.chipText}>
+                {quickCentre ? "✓ " : ""}
+                Just for me
+              </Text>
+            </TouchableOpacity>
+            {people.map((person) => {
+              const on = quickPersonIds.includes(person.id);
+              return (
+                <TouchableOpacity
+                  key={person.id}
+                  accessibilityLabel={
+                    on
+                      ? `${person.title}, selected for quick capture`
+                      : `Quick capture for ${person.title}`
+                  }
+                  accessibilityRole="button"
+                  onPress={() => toggleQuickPerson(person.id)}
+                  style={[styles.chip, on ? styles.chipOn : undefined]}
+                >
+                  <Text style={styles.chipText}>
+                    {on ? "✓ " : ""}
+                    {person.title}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+          <Text style={styles.label}>
+            {quickKind === "memory"
+              ? "Happened on (optional, DD/MM/YYYY)"
+              : quickKind === "event"
+                ? "Date (optional, DD/MM/YYYY)"
+                : "Due on (optional, DD/MM/YYYY)"}
+          </Text>
+          <TextInput
+            accessibilityLabel="Quick capture date, DD/MM/YYYY"
+            onChangeText={setQuickDate}
+            placeholder="DD/MM/YYYY"
+            placeholderTextColor="#9AA7BD"
+            style={styles.input}
+            value={quickDate}
+          />
+          {quickKind !== "memory" ? (
+            <TouchableOpacity
+              accessibilityLabel="Notify me on this date, for quick capture"
+              accessibilityRole="button"
+              onPress={() => setQuickNotify((n) => !n)}
+              style={styles.notifyButton}
+            >
+              <Text style={styles.body}>
+                {quickNotify ? "✓ " : ""}Notify me on this date
+              </Text>
+            </TouchableOpacity>
+          ) : null}
           <TouchableOpacity
             accessibilityLabel="Save this quick capture"
             accessibilityRole="button"
@@ -600,7 +772,14 @@ export function HomeScreen({
               {quickCaptures.map((item) => (
                 <View key={item.id} style={styles.personRow}>
                   <Text style={styles.personName}>{item.title}</Text>
-                  <Text style={styles.personLine}>Quick capture — not tidied up yet</Text>
+                  <Text style={styles.personLine}>
+                    {item.kind === "event"
+                      ? "Event"
+                      : item.kind === "reminder"
+                        ? "Thing to remember"
+                        : "Memory"}
+                    {" · "}Quick capture — not tidied up yet
+                  </Text>
                   <TouchableOpacity
                     accessibilityLabel={`Tidy up ${item.title}`}
                     accessibilityRole="button"
@@ -957,6 +1136,7 @@ const styles = StyleSheet.create({
     padding: 12,
   },
   label: { color: "#FFFFFF", fontSize: 14, fontWeight: "600", marginTop: 20 },
+  notifyButton: { alignSelf: "flex-start", marginTop: 16 },
   personLine: { color: "#9AA7BD", fontSize: 13 },
   personName: { color: "#FFFFFF", fontSize: 16, fontWeight: "600" },
   personRow: {

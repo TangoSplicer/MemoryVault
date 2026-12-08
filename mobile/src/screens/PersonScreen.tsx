@@ -127,10 +127,11 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
   // quick view.
   const [, setVersion] = useState(0);
   const [formOpen, setFormOpen] = useState(false);
-  const [otherId, setOtherId] = useState<string | null>(null);
+  const [otherIds, setOtherIds] = useState<string[]>([]);
   const [pickedLabel, setPickedLabel] = useState("");
   const [customLabel, setCustomLabel] = useState("");
   const [formError, setFormError] = useState("");
+  const [areaError, setAreaError] = useState("");
   const [confirmRemovePerson, setConfirmRemovePerson] = useState(false);
 
   if (!view) {
@@ -168,7 +169,7 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
 
   function saveRelationship() {
     const label = customLabel.trim() !== "" ? customLabel.trim() : pickedLabel;
-    if (!otherId) {
+    if (otherIds.length === 0) {
       setFormError("Pick who this is about first.");
       return;
     }
@@ -177,16 +178,60 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
       return;
     }
     try {
-      vaultStore.addRelationship(personId, otherId, label);
+      // One label, several people at once: a mother of two
+      // children, entered once. A duplicate for one person
+      // is skipped and the others are still saved.
+      const { saved, skipped } = vaultStore.addRelationships(
+        personId,
+        otherIds,
+        label,
+      );
+      if (saved.length === 0) {
+        setFormError(
+          skipped[0]?.reason ?? "Could not save that.",
+        );
+        return;
+      }
+      if (skipped.length > 0) {
+        const skippedIds = new Set(skipped.map((s) => s.toId));
+        const savedNames = otherIds
+          .filter((id) => !skippedIds.has(id))
+          .map((id) => others.find((o) => o.id === id)?.title ?? "someone")
+          .join(", ");
+        const skippedNames = skipped
+          .map((s) => others.find((o) => o.id === s.toId)?.title ?? "someone")
+          .join(", ");
+        setFormError(
+          `Saved for ${savedNames}. Not saved for ${skippedNames} — that relationship is already saved.`,
+        );
+        setOtherIds(skipped.map((s) => s.toId));
+        setVersion((v) => v + 1);
+        return;
+      }
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "Could not save that.");
       return;
     }
     setFormOpen(false);
-    setOtherId(null);
+    setOtherIds([]);
     setPickedLabel("");
     setCustomLabel("");
     setFormError("");
+    setVersion((v) => v + 1);
+  }
+
+  function togglePersonArea(areaId: string) {
+    setAreaError("");
+    try {
+      if (areas.some((a) => a.id === areaId)) {
+        vaultStore.removePersonFromArea(personId, areaId);
+      } else {
+        vaultStore.addPersonToArea(personId, areaId);
+      }
+    } catch (err) {
+      setAreaError(err instanceof Error ? err.message : "Could not change that.");
+      return;
+    }
     setVersion((v) => v + 1);
   }
 
@@ -231,6 +276,50 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
         </Text>
       ) : null}
       <Text style={styles.body}>{vaultStore.quickLine(personId)}</Text>
+
+      {/* Areas — add this person to an area after they were created,
+          or take them out of one. The area picker at creation is not
+          the only way in any more. Taking them out of their last
+          area leaves them with no area; they stay in the vault. */}
+      <Text style={styles.section}>Areas</Text>
+      {vaultStore.branches().length === 0 ? (
+        <Text style={styles.body}>
+          No areas yet — add one from Home first, then tap it here to
+          put {person.title} under it.
+        </Text>
+      ) : (
+        <>
+          <Text style={styles.body}>
+            Tap an area to add or remove {person.title} from it.
+          </Text>
+          <View style={styles.chipRow}>
+            {vaultStore.branches().map((branch) => {
+              const on = areas.some((a) => a.id === branch.id);
+              return (
+                <TouchableOpacity
+                  key={branch.id}
+                  accessibilityLabel={
+                    on
+                      ? `Remove ${person.title} from ${branch.title}`
+                      : `Add ${person.title} to ${branch.title}`
+                  }
+                  accessibilityRole="button"
+                  onPress={() => togglePersonArea(branch.id)}
+                  style={[styles.chip, on ? styles.chipOn : undefined]}
+                >
+                  <Text style={styles.chipText}>
+                    {on ? "✓ " : ""}
+                    {branch.title}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+          {areaError !== "" ? (
+            <Text style={styles.errorText}>{areaError}</Text>
+          ) : null}
+        </>
+      )}
 
       {/* Relationships — who this person is to the people around them.
           One place to add and manage them: here, on the quick view.
@@ -325,7 +414,7 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
             }}
             style={styles.input}
           />
-          <Text style={styles.body}>Of who?</Text>
+          <Text style={styles.body}>Of who? (tap more than one)</Text>
           <View style={styles.chipRow}>
             {others.length === 0 ? (
               <Text style={styles.body}>
@@ -334,7 +423,7 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
               </Text>
             ) : (
               others.map((other) => {
-                const on = otherId === other.id;
+                const on = otherIds.includes(other.id);
                 const label =
                   centre && other.id === centre.id
                     ? `${other.title} (you)`
@@ -347,7 +436,11 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
                     }
                     accessibilityRole="button"
                     onPress={() => {
-                      setOtherId(on ? null : other.id);
+                      setOtherIds((prev) =>
+                        on
+                          ? prev.filter((id) => id !== other.id)
+                          : [...prev, other.id],
+                      );
                       setFormError("");
                     }}
                     style={[styles.chip, on ? styles.chipOn : undefined]}

@@ -161,7 +161,11 @@ export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
   const branches = vaultStore.branches();
   const people = vaultStore.people();
   const filtered = applyFilters(allNodes, allEdges, filters);
-  const placed = layoutGraph(filtered.nodes, filtered.edges);
+  const placed = layoutGraph(
+    filtered.nodes,
+    filtered.edges,
+    vaultStore.relationships(),
+  );
   const placedById = new Map(placed.map((p) => [p.node.id, p]));
   // Relationship edges are drawn separately from the structural
   // edges: only when both ends are shown, so filtering one person
