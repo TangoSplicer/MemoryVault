@@ -7,6 +7,7 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
+import { APP_VERSION } from "../lib/version";
 import { vaultStore } from "../lib/store";
 import { isoToUK, todayISO, ukToISO } from "../lib/dates";
 import { AREA_SUGGESTIONS } from "../lib/graph";
@@ -346,6 +347,7 @@ export function HomeScreen({
       contentContainerStyle={styles.content}
     >
       <Text style={styles.title}>MemoryVault</Text>
+      <Text style={styles.version}>Version {APP_VERSION}</Text>
 
       {centre ? (
         <>
@@ -1160,4 +1162,5 @@ const styles = StyleSheet.create({
   section: { color: "#FFFFFF", fontSize: 14, fontWeight: "600", marginTop: 20 },
   subtitle: { color: "#9AA7BD", fontSize: 14 },
   title: { color: "#FFFFFF", fontSize: 28, fontWeight: "700" },
+  version: { color: "#66738C", fontSize: 12, marginTop: 2 },
 });

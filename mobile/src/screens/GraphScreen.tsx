@@ -167,6 +167,26 @@ export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
     filtered.nodes,
     vaultStore.relationships(),
   );
+  // Relationship labels, rendered after the nodes (see below) so a
+  // node disc can never hide one: a label whose midpoint lands on a
+  // node used to come out truncated, e.g. "Dr" for "Daughter".
+  const relLabels = relEdges.map((edge, i) => {
+    const from = placedById.get(edge.from);
+    const to = placedById.get(edge.to);
+    if (!from || !to) return null;
+    const midX = CENTRE + (from.x + to.x) / 2;
+    const midY = CENTRE + (from.y + to.y) / 2;
+    return (
+      <View
+        key={`rel-label-${edge.from}-${edge.to}-${i}`}
+        style={[styles.relLabel, { left: midX - 44, top: midY - 11 }]}
+      >
+        <Text style={styles.relLabelText} numberOfLines={1}>
+          {edge.label}
+        </Text>
+      </View>
+    );
+  });
   const selected = selectedId ? vaultStore.node(selectedId) : undefined;
   const activeCount =
     filters.areas.length +
@@ -503,10 +523,11 @@ export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
             );
           })}
           {/* Relationship edges: thicker and amber, so they stand out
-              from the structural edges. The label sits at the middle
-              of the line — it is small at the default zoom and reads
-              clearly once you zoom in; the selected-node detail below
-              always shows the label in full, whatever the zoom. */}
+              from the structural edges. The lines are drawn here,
+              under the nodes; the labels are drawn after the nodes
+              (see relLabels below), so a node disc can never hide a
+              label — a label whose midpoint lands on a node used to
+              come out truncated, e.g. "Dr" for "Daughter". */}
           {relEdges.map((edge, i) => {
             const from = placedById.get(edge.from);
             const to = placedById.get(edge.to);
@@ -520,29 +541,18 @@ export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
             const midX = (x1 + x2) / 2;
             const midY = (y1 + y2) / 2;
             return (
-              <View key={`rel-${edge.from}-${edge.to}-${i}`}>
-                <View
-                  style={[
-                    styles.relEdge,
-                    {
-                      left: midX - length / 2,
-                      top: midY - 1.5,
-                      width: length,
-                      transform: [{ rotate: `${angle}deg` }],
-                    },
-                  ]}
-                />
-                <View
-                  style={[
-                    styles.relLabel,
-                    { left: midX - 44, top: midY - 11 },
-                  ]}
-                >
-                  <Text style={styles.relLabelText} numberOfLines={1}>
-                    {edge.label}
-                  </Text>
-                </View>
-              </View>
+              <View
+                key={`rel-${edge.from}-${edge.to}-${i}`}
+                style={[
+                  styles.relEdge,
+                  {
+                    left: midX - length / 2,
+                    top: midY - 1.5,
+                    width: length,
+                    transform: [{ rotate: `${angle}deg` }],
+                  },
+                ]}
+              />
             );
           })}
           {placed.map(({ node, x, y }) => {
@@ -579,6 +589,9 @@ export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
               </TouchableOpacity>
             );
           })}
+          {/* Relationship labels on top of the nodes, so a node disc
+              can never hide one. */}
+          {relLabels}
         </View>
 
         {/* Zoom controls, overlaid on the canvas. */}
