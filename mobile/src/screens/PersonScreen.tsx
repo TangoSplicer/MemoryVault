@@ -8,6 +8,7 @@ import {
   View,
 } from "react-native";
 import { RELATIONSHIP_SUGGESTIONS, vaultStore } from "../lib/store";
+import { treePromptForRelationship, type TreePrompt } from "../lib/family";
 import { isoToUK } from "../lib/dates";
 import { MemoryRow } from "./MemoryRow";
 import type { CaptureKind, VaultNode } from "../lib/types";
@@ -133,6 +134,11 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
   const [formError, setFormError] = useState("");
   const [areaError, setAreaError] = useState("");
   const [confirmRemovePerson, setConfirmRemovePerson] = useState(false);
+  // A tree prompt, shown once when a relationship just saved would
+  // bring someone onto the family tree (marriage/partnership, or a
+  // parent/child link to someone already on it). It only ever asks
+  // — saying "Not now" leaves everything exactly as it is.
+  const [treePrompt, setTreePrompt] = useState<TreePrompt | null>(null);
 
   if (!view) {
     return (
@@ -186,6 +192,24 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
         otherIds,
         label,
       );
+      // A relationship just saved may bring someone onto the
+      // family tree — a partner, or a parent/child link to
+      // someone already on it. Ask once, here, instead of
+      // adding anyone silently.
+      const nodesById = new Map(
+        vaultStore.allNodes().map((n) => [n.id, n]),
+      );
+      for (const relId of saved) {
+        const rel = vaultStore
+          .relationships()
+          .find((r) => r.id === relId);
+        if (!rel) continue;
+        const prompt = treePromptForRelationship(rel, nodesById);
+        if (prompt) {
+          setTreePrompt(prompt);
+          break;
+        }
+      }
       if (saved.length === 0) {
         setFormError(
           skipped[0]?.reason ?? "Could not save that.",
@@ -320,6 +344,63 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
           ) : null}
         </>
       )}
+
+      {/* Family tree — is this person on it, or not? A person can
+          be connected by relationships and memories without being
+          on the tree, and can join it later. Taking someone off
+          the tree never deletes them or anything of theirs — it
+          only takes them out of the pedigree view. */}
+      <Text style={styles.section}>Family tree</Text>
+      <Text style={styles.body}>
+        {vaultStore.isOnTree(personId)
+          ? `${person.title} is on the family tree, so they appear in the pedigree view.`
+          : `${person.title} is not on the family tree. They can still be connected by relationships and memories, and can join the tree later.`}
+      </Text>
+      <TouchableOpacity
+        accessibilityLabel={
+          vaultStore.isOnTree(personId)
+            ? `Take ${person.title} off the family tree`
+            : `Put ${person.title} on the family tree`
+        }
+        accessibilityRole="button"
+        onPress={() => {
+          vaultStore.setOnTree(personId, !vaultStore.isOnTree(personId));
+          setVersion((v) => v + 1);
+        }}
+        style={styles.saveButton}
+      >
+        <Text style={styles.addButtonText}>
+          {vaultStore.isOnTree(personId)
+            ? "Take off the family tree"
+            : "Put on the family tree"}
+        </Text>
+      </TouchableOpacity>
+      {treePrompt ? (
+        <View style={styles.itemRow}>
+          <Text style={styles.itemTitle}>{treePrompt.question}</Text>
+          <Text style={styles.itemDetail}>{treePrompt.reason}</Text>
+          <TouchableOpacity
+            accessibilityLabel={`Add ${treePrompt.personName} to the family tree`}
+            accessibilityRole="button"
+            onPress={() => {
+              vaultStore.setOnTree(treePrompt.personId, true);
+              setTreePrompt(null);
+              setVersion((v) => v + 1);
+            }}
+            style={styles.saveButton}
+          >
+            <Text style={styles.addButtonText}>Yes, add to the tree</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            accessibilityLabel="Not now — do not add to the family tree"
+            accessibilityRole="button"
+            onPress={() => setTreePrompt(null)}
+            style={styles.cancelButton}
+          >
+            <Text style={styles.cancelText}>Not now</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
 
       {/* Relationships — who this person is to the people around them.
           One place to add and manage them: here, on the quick view.

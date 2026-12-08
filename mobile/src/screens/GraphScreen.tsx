@@ -14,6 +14,7 @@ import {
   AREA_SUGGESTIONS,
   EMPTY_FILTERS,
   NODE_SIZE,
+  REL_LABEL_ZOOM,
   applyFilters,
   clampZoom,
   filtersActive,
@@ -170,7 +171,13 @@ export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
   // Relationship labels, rendered after the nodes (see below) so a
   // node disc can never hide one: a label whose midpoint lands on a
   // node used to come out truncated, e.g. "Dr" for "Daughter".
-  const relLabels = relEdges.map((edge, i) => {
+  // Labels are hidden until zoomed to REL_LABEL_ZOOM (1.6×): at the
+  // default zoom a dense web is a wall of pills piled on top of
+  // each other. The selected node's detail below always shows its
+  // relationship labels in full, at any zoom.
+  const showRelLabels = scale >= REL_LABEL_ZOOM;
+  const relLabels = showRelLabels
+    ? relEdges.map((edge, i) => {
     const from = placedById.get(edge.from);
     const to = placedById.get(edge.to);
     if (!from || !to) return null;
@@ -186,7 +193,8 @@ export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
         </Text>
       </View>
     );
-  });
+    })
+    : [];
   const selected = selectedId ? vaultStore.node(selectedId) : undefined;
   const activeCount =
     filters.areas.length +
@@ -662,7 +670,8 @@ export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
       ) : (
         <Text style={[styles.body, styles.hint]}>
           Drag to pan, pinch to zoom. Tap a node to see it — tap a person
-          to open their quick view.
+          to open their quick view. Relationship labels appear when you
+          zoom in to 1.6× or more.
         </Text>
       )}
     </View>

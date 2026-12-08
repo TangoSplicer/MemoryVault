@@ -1,0 +1,260 @@
+import { useState } from "react";
+import {
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from "react-native";
+import { vaultStore } from "../lib/store";
+import {
+  generationLabel,
+  pedigreeGenerations,
+} from "../lib/family";
+
+/**
+ * Family tree — the pedigree view.
+ *
+ * A normal family tree: generations top-down — great-grandparents
+ * at the top, then grandparents, parents, the focal person's own
+ * generation, children, grandchildren and beyond as they are
+ * added. Partners sit beside the person they are partnered to, on
+ * the same generation row. Only people on the family tree are
+ * shown (plus the focal person, who the tree is viewed from).
+ * Tap a person to open their quick view.
+ *
+ * Generations are worked out from the relationships alone (see
+ * lib/family.ts): a mother sits one generation above her child, a
+ * grandmother two above, a daughter one below. Nothing is
+ * invented — someone with no parents recorded simply has no row
+ * above them. By default the view shows back to great-grandparents
+ * (three generations up); if earlier generations exist, "Show
+ * earlier generations" reveals them. Downwards there is no cap:
+ * children, grandchildren and beyond appear as they are added.
+ */
+
+interface Props {
+  focalId?: string;
+  onOpenPerson: (personId: string) => void;
+  onOpenHome: () => void;
+  onOpenBuilder: (focalId?: string) => void;
+}
+
+/** Generations up shown by default: back to great-grandparents. */
+const DEFAULT_UP = 3;
+
+export function TreeScreen({ focalId, onOpenPerson, onOpenHome, onOpenBuilder }: Props) {
+  const centre = vaultStore.centre();
+  const [focal, setFocal] = useState(focalId ?? (centre ? centre.id : ""));
+  const [upShown, setUpShown] = useState(DEFAULT_UP);
+
+  const focalNode = focal !== "" ? vaultStore.node(focal) : undefined;
+  const people = vaultStore.people();
+  const { generations, partners } = pedigreeGenerations(
+    focal,
+    vaultStore.allNodes(),
+    vaultStore.relationships(),
+  );
+  const genNumbers = [...generations.keys()].sort((a, b) => a - b);
+  const minGen = genNumbers.length > 0 ? genNumbers[0] : 0;
+  const visibleGens = genNumbers.filter((g) => g >= -upShown);
+  const hasEarlier = minGen < -upShown;
+
+  if (!centre || !focalNode) {
+    return (
+      <ScrollView style={styles.root} contentContainerStyle={styles.content}>
+        <Text style={styles.title}>Family tree</Text>
+        <Text style={styles.body}>
+          Your vault is empty, so there is no family tree yet. Set
+          yourself up as the centre node from Home first, then add
+          family — they will appear here.
+        </Text>
+        <TouchableOpacity
+          accessibilityLabel="Go to home to set up the vault"
+          accessibilityRole="button"
+          onPress={onOpenHome}
+          style={styles.button}
+        >
+          <Text style={styles.buttonText}>Go to Home</Text>
+        </TouchableOpacity>
+      </ScrollView>
+    );
+  }
+
+  return (
+    <ScrollView style={styles.root} contentContainerStyle={styles.content}>
+      <Text style={styles.title}>Family tree</Text>
+      <Text style={styles.body}>
+        Generations top-down, as a normal family tree: parents above,
+        children below, partners beside their person. Only people on
+        the family tree are shown.
+      </Text>
+
+      <View style={styles.chipRow}>
+        {[centre, ...people.filter((p) => p.id !== centre.id)].map((person) => {
+          const on = person.id === focal;
+          const label =
+            person.id === centre.id ? `${person.title} (you)` : person.title;
+          return (
+            <TouchableOpacity
+              key={person.id}
+              accessibilityLabel={
+                on ? `${label}, viewing the tree from them` : `View the tree from ${label}`
+              }
+              accessibilityRole="button"
+              onPress={() => {
+                setFocal(person.id);
+                setUpShown(DEFAULT_UP);
+              }}
+              style={[styles.chip, on ? styles.chipOn : undefined]}
+            >
+              <Text style={styles.chipText}>
+                {on ? "✓ " : ""}
+                {label}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+
+      <TouchableOpacity
+        accessibilityLabel="Add family around this person"
+        accessibilityRole="button"
+        onPress={() => onOpenBuilder(focal)}
+        style={styles.button}
+      >
+        <Text style={styles.buttonText}>Add family</Text>
+      </TouchableOpacity>
+
+      {hasEarlier ? (
+        <TouchableOpacity
+          accessibilityLabel="Show earlier generations of the family tree"
+          accessibilityRole="button"
+          onPress={() => setUpShown(99)}
+          style={styles.button}
+        >
+          <Text style={styles.buttonText}>Show earlier generations</Text>
+        </TouchableOpacity>
+      ) : null}
+
+      {visibleGens.length === 0 ? (
+        <Text style={styles.body}>
+          Nobody on the family tree yet. Add family around{" "}
+          {focalNode.title} — everyone added there joins the tree —
+          or put someone on the tree from their quick view.
+        </Text>
+      ) : (
+        visibleGens.map((gen) => {
+          const row = generations.get(gen) ?? [];
+          // Partners sit beside their person: render each pair once,
+          // as one joined box, instead of two separate chips.
+          const rendered = new Set<string>();
+          const cells: { key: string; ids: string[] }[] = [];
+          for (const person of row) {
+            if (rendered.has(person.id)) continue;
+            const partnerId = partners.get(person.id);
+            const partner =
+              partnerId !== undefined
+                ? row.find((p) => p.id === partnerId)
+                : undefined;
+            if (partner) {
+              rendered.add(person.id);
+              rendered.add(partner.id);
+              cells.push({ key: `${person.id}+${partner.id}`, ids: [person.id, partner.id] });
+            } else {
+              rendered.add(person.id);
+              cells.push({ key: person.id, ids: [person.id] });
+            }
+          }
+          return (
+            <View key={gen}>
+              <Text style={styles.genLabel}>
+                {generationLabel(gen, focalNode.title)}
+              </Text>
+              <View style={styles.row}>
+                {cells.map((cell) => (
+                  <View
+                    key={cell.key}
+                    style={cell.ids.length > 1 ? styles.pair : styles.single}
+                  >
+                    {cell.ids.map((id) => {
+                      const person = vaultStore.node(id);
+                      if (!person) return null;
+                      return (
+                        <TouchableOpacity
+                          key={id}
+                          accessibilityLabel={`Open quick view for ${person.title}`}
+                          accessibilityRole="button"
+                          onPress={() => onOpenPerson(id)}
+                          style={styles.personChip}
+                        >
+                          <Text style={styles.personText}>{person.title}</Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                ))}
+              </View>
+            </View>
+          );
+        })
+      )}
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  body: { color: "#9AA7BD", fontSize: 14, marginTop: 4 },
+  button: {
+    alignItems: "center",
+    backgroundColor: "#2A4A7F",
+    borderRadius: 12,
+    marginTop: 12,
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 16,
+  },
+  buttonText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
+  chip: {
+    backgroundColor: "#10182A",
+    borderRadius: 12,
+    marginRight: 8,
+    marginTop: 8,
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 12,
+  },
+  chipOn: { backgroundColor: "#2A4A7F" },
+  chipRow: { flexDirection: "row", flexWrap: "wrap" },
+  chipText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
+  content: { padding: 16, paddingBottom: 24 },
+  genLabel: {
+    color: "#FFFFFF",
+    fontSize: 14,
+    fontWeight: "600",
+    marginTop: 20,
+  },
+  pair: {
+    borderColor: "#2A4A7F",
+    borderRadius: 12,
+    borderWidth: 1,
+    flexDirection: "row",
+    marginRight: 8,
+    marginTop: 8,
+    padding: 4,
+  },
+  personChip: {
+    alignItems: "center",
+    backgroundColor: "#2E7D5B",
+    borderRadius: 12,
+    justifyContent: "center",
+    margin: 4,
+    minHeight: 44,
+    paddingHorizontal: 12,
+  },
+  personText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
+  root: { flex: 1 },
+  row: { flexDirection: "row", flexWrap: "wrap" },
+  single: { marginRight: 0, marginTop: 0 },
+  title: { color: "#FFFFFF", fontSize: 22, fontWeight: "700" },
+});

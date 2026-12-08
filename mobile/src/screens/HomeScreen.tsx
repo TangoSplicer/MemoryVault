@@ -56,6 +56,10 @@ interface Props {
   onCapture: (kind?: CaptureKind, forCentre?: boolean) => void;
   /** Open the search screen. */
   onOpenSearch: () => void;
+  /** Open the family-tree builder, optionally around one person. */
+  onOpenFamily: (focalId?: string) => void;
+  /** Open the pedigree view of the family tree. */
+  onOpenTree: (focalId?: string) => void;
   /** Open the edit screen for an item, from the given owner's view. */
   onEdit: (nodeId: string, ownerId: string) => void;
   /** Called with the Undo label after a delete, so the app can offer Undo. */
@@ -80,6 +84,8 @@ export function HomeScreen({
   onOpenGraph,
   onCapture,
   onOpenSearch,
+  onOpenFamily,
+  onOpenTree,
   onEdit,
   onDeleted,
   refresh,
@@ -369,6 +375,22 @@ export function HomeScreen({
             style={styles.captureButton}
           >
             <Text style={styles.captureText}>Search your vault</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            accessibilityLabel="Add family to the family tree"
+            accessibilityRole="button"
+            onPress={() => onOpenFamily()}
+            style={styles.captureButton}
+          >
+            <Text style={styles.captureText}>Add family</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            accessibilityLabel="Open the family tree"
+            accessibilityRole="button"
+            onPress={() => onOpenTree()}
+            style={styles.captureButton}
+          >
+            <Text style={styles.captureText}>Family tree</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -868,6 +890,7 @@ export function HomeScreen({
                     {areas.length > 0
                       ? `${areas.map((a) => a.title).join(", ")} · `
                       : ""}
+                    {vaultStore.isOnTree(person.id) ? "On the family tree · " : ""}
                     {vaultStore.quickLine(person.id)}
                   </Text>
                 </TouchableOpacity>
