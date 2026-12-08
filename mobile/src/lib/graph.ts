@@ -18,8 +18,9 @@
  *
  * Repulsion: after the ring/cluster placement, a deterministic
  * repulsion pass (see repelNodes) pushes any two nodes apart until
- * they are at least their combined radii plus a small clearance
- * apart, so two nodes can never sit on top of each other. Nodes
+ * they are at least their combined radii plus a visible clearance
+ * apart, so two nodes can never sit on top of each other — and never
+ * sit so close that they look like one blob. Nodes
  * stay anchored near their ring/cluster position — the pass is a
  * weak spring back to the placed position plus full repulsion —
  * and the centre node never moves. No random jitter: the same vault
@@ -44,8 +45,12 @@ export const NODE_SIZE: Record<NodeKind, number> = {
   reminder: 64,
 };
 
-/** Clearance between two node discs, in layout units, on top of their radii. */
-export const NODE_CLEARANCE = 8;
+/** Clearance between two node discs, in layout units, on top of their radii.
+ * This is a visible gap, not just anti-touch: 8 units was enough to stop
+ * discs overlapping, but at the phone's display scale that is only a few
+ * screen pixels, so two nodes at the minimum distance still looked like
+ * one blob. 40 units is a gap you can actually see. */
+export const NODE_CLEARANCE = 40;
 
 /** Minimum centre-to-centre distance between two nodes of these kinds. */
 export function minNodeDistance(a: NodeKind, b: NodeKind): number {
@@ -295,7 +300,8 @@ export const MAX_NODE_RADIUS = 1200;
 /**
  * Deterministic repulsion: push any two nodes apart until they are
  * at least minNodeDistance apart, so two nodes can never sit on top
- * of each other.
+ * of each other — and, since the clearance is 40 units, never sit
+ * so close they look like one blob either.
  *
  * How it works: fixed iterations, no randomness, pairs visited in
  * the order given — so the same input always gives the same output.
@@ -649,12 +655,13 @@ export function layoutGraph(
     // Spread people sharing an area so they do not sit on top of
     // each other. The spread is not fixed: it grows with the number
     // of people in the area, so that neighbours are at least one
-    // node apart on the ring. A fixed ±0.45 rad spread squeezes
+    // node apart on the ring — plus the visible clearance, not just
+    // touching. A fixed ±0.45 rad spread squeezes
     // thirteen people into 4.3° steps — about 42 units apart at
     // radius 560, while a person node is 76 wide — so they piled
     // on top of each other. The minimum step here is the angle
-    // whose chord at radius 560 is one person node plus clearance
-    // (84 units): 2·asin(42/560) ≈ 0.15 rad. Within an area, people
+    // whose chord at radius 560 is one person node plus the visible
+    // clearance (116 units): 2·asin(58/560) ≈ 0.21 rad. Within an area, people
     // are ordered by their connected group, so linked people sit
     // next to each other. People with no area are spread evenly
     // around the ring, in cluster order, instead.
@@ -672,7 +679,8 @@ export function layoutGraph(
       pAngle = noAreaAngleById.get(person.id) ?? -Math.PI / 2;
     } else {
       const baseAngle = angles.reduce((sum, a) => sum + a, 0) / angles.length;
-      const minStep = 2 * Math.asin(42 / 560);
+      const minStep =
+        2 * Math.asin(minNodeDistance("person", "person") / 2 / 560);
       const spread =
         siblings.length > 1
           ? Math.max(0.9, (siblings.length - 1) * minStep)
@@ -711,11 +719,13 @@ export function layoutGraph(
     items.forEach((item, k) => {
       // Same adaptive spread as for people: the total spread grows
       // with the number of items, so neighbours stay at least one
-      // item node apart on the ring (a 72-unit chord at radius 800
-      // is about 0.09 rad). A fixed 0.5 rad spread would pile up
-      // six or more items on one person.
+      // item node plus the visible clearance apart on the ring (a
+      // 104-unit chord at radius 800 is about 0.13 rad). A fixed
+      // 0.5 rad spread would pile up six or more items on one person.
+      const itemStep =
+        2 * Math.asin(minNodeDistance("memory", "memory") / 2 / 800);
       const itemSpread =
-        items.length > 1 ? Math.max(0.5, (items.length - 1) * 0.1) : 0;
+        items.length > 1 ? Math.max(0.5, (items.length - 1) * itemStep) : 0;
       const iAngle =
         pAngle +
         (items.length > 1 ? (k / (items.length - 1) - 0.5) * itemSpread : 0);
