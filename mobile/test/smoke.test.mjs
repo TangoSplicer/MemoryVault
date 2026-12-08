@@ -809,3 +809,44 @@ test("graph fixes: areas after creation, multi-person relationships, connected g
     "quick capture must still say plainly it is text only, not voice",
   );
 });
+
+test("graph repulsion: nodes repel so two can never sit on top of each other", () => {
+  const graph = read("src/lib/graph.ts");
+  assert.ok(
+    graph.includes("export function repelNodes"),
+    "the layout must have a deterministic repulsion pass",
+  );
+  assert.ok(
+    graph.includes("export function minNodeDistance"),
+    "the layout must know how far apart two nodes must sit",
+  );
+  assert.ok(
+    graph.includes("export const NODE_SIZE"),
+    "node sizes must be the single source of truth for drawing and layout",
+  );
+  assert.ok(
+    graph.includes("repelNodes("),
+    "layoutGraph must run the repulsion pass",
+  );
+  // The spread must grow with the number of children: a fixed
+  // ±0.45 rad spread is what piled thirteen people in one area
+  // on top of each other.
+  assert.ok(
+    !graph.includes("(indexInArea / (siblings.length - 1) - 0.5) * 0.9"),
+    "people in one area must not be squeezed into a fixed 0.9 rad spread",
+  );
+  const screen = read("src/screens/GraphScreen.tsx");
+  assert.ok(
+    screen.includes("NODE_SIZE"),
+    "the graph screen must draw nodes at the layout's sizes",
+  );
+  assert.ok(
+    !screen.includes("const NODE_SIZE"),
+    "the graph screen must not keep its own copy of the node sizes",
+  );
+  const tests = read("test/repulsion.test.mjs");
+  assert.ok(
+    tests.includes("thirteen people in one area"),
+    "repulsion must be tested on the crowded-area shape",
+  );
+});
