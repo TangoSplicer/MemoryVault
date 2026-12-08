@@ -116,16 +116,31 @@ test("repulsion: thirteen people in one area do not overlap", () => {
   // closest two people 42 units apart where 84 are needed.
   assertNoOverlap(placed, "thirteen people in Home");
   assertVisibleGap(placed, "thirteen people in Home");
-  // And they are no longer squeezed into the old fixed ±0.45 rad
-  // spread: thirteen people need about 1.8 rad of arc to sit one
-  // node apart on the ring.
-  const angles = placed
-    .filter((p) => p.node.kind === "person")
-    .map((p) => Math.atan2(p.y, p.x));
-  const spread = Math.max(...angles) - Math.min(...angles);
+  // Thirteen people in one area is a crowded area (their spread
+  // would be past 2.0 rad), so they wrap the full circle around
+  // their area node instead of a wedge — the largest angular gap
+  // between neighbours around the area node stays small, and the
+  // area node moves out to the centre of that circle.
+  const areaPos = placed.find((p) => p.node.kind === "branch");
+  assert.ok(areaPos, "area node placed");
+  const areaDist = Math.hypot(areaPos.x, areaPos.y);
   assert.ok(
-    spread > 1.5,
-    `people in one area must spread wider than the old 0.9 rad (got ${spread.toFixed(2)})`,
+    areaDist > 400,
+    `area node must move out with a crowded group (got ${areaDist.toFixed(0)})`,
+  );
+  const around = placed
+    .filter((p) => p.node.kind === "person")
+    .map((p) => Math.atan2(p.y - areaPos.y, p.x - areaPos.x))
+    .sort((a, b) => a - b);
+  let maxGap = 0;
+  for (let i = 0; i < around.length; i++) {
+    const next = around[(i + 1) % around.length];
+    const gap = ((next - around[i] + 2 * Math.PI) % (2 * Math.PI));
+    maxGap = Math.max(maxGap, gap);
+  }
+  assert.ok(
+    maxGap < 0.6,
+    `people in a crowded area must cover the whole circle around their area node (largest gap ${maxGap.toFixed(2)} rad)`,
   );
 });
 
