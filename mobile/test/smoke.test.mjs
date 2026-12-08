@@ -762,3 +762,50 @@ test("graph screen: pinch zoom, pan, reset, expandable filters, tap to open", ()
     "the tab bar must have a Graph tab",
   );
 });
+
+test("graph fixes: areas after creation, multi-person relationships, connected groups, richer quick capture", () => {
+  const store = read("src/lib/store.ts");
+  assert.ok(
+    store.includes("removePersonFromArea("),
+    "a person must be removable from an area after creation",
+  );
+  assert.ok(
+    store.includes("addPersonToArea("),
+    "a person must be addable to an area after creation",
+  );
+  assert.ok(
+    store.includes("addRelationships("),
+    "one relationship label must be saveable for several people at once",
+  );
+  const graph = read("src/lib/graph.ts");
+  assert.ok(
+    graph.includes("personClusterOrder"),
+    "the graph must order people by their connected groups",
+  );
+  assert.ok(
+    graph.includes("chooseBranchAngles"),
+    "areas must be placed in the gaps between people",
+  );
+  const person = read("src/screens/PersonScreen.tsx");
+  assert.ok(
+    person.includes("Areas"),
+    "a person's quick view must show their areas",
+  );
+  assert.ok(
+    person.includes("tap more than one"),
+    "the relationship form must offer more than one person",
+  );
+  const home = read("src/screens/HomeScreen.tsx");
+  assert.ok(
+    home.includes("What is it?"),
+    "quick capture must offer what kind of item it is",
+  );
+  assert.ok(
+    home.includes("Who is it for?"),
+    "quick capture must offer who it is for",
+  );
+  assert.ok(
+    home.includes("Text only — there is no voice recording."),
+    "quick capture must still say plainly it is text only, not voice",
+  );
+});
