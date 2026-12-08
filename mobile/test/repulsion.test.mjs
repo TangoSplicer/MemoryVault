@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { VaultStore } from "../src/lib/store.ts";
 import {
+  NODE_SIZE,
   layoutGraph,
   minNodeDistance,
   repelNodes,
@@ -40,6 +41,37 @@ function assertNoOverlap(placed, label) {
     minGap(placed) >= -0.1,
     `${label}: two nodes are closer than their minimum distance ` +
       `(shortest gap ${minGap(placed).toFixed(2)})`,
+  );
+}
+
+/**
+ * Smallest edge-to-edge gap over every pair: centre distance minus
+ * both radii. "No overlap" on its own was not enough — with an
+ * 8-unit clearance the closest pair sat 8 units apart, about six
+ * screen pixels, and still looked like one blob. A visible gap
+ * means daylight you can actually see between two discs.
+ */
+function minEdgeGap(placed) {
+  let worst = Infinity;
+  for (let i = 0; i < placed.length; i++) {
+    for (let j = i + 1; j < placed.length; j++) {
+      const a = placed[i];
+      const b = placed[j];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      worst = Math.min(
+        worst,
+        d - (NODE_SIZE[a.node.kind] + NODE_SIZE[b.node.kind]) / 2,
+      );
+    }
+  }
+  return worst;
+}
+
+function assertVisibleGap(placed, label) {
+  assert.ok(
+    minEdgeGap(placed) >= 30,
+    `${label}: two nodes are too close to tell apart ` +
+      `(smallest edge-to-edge gap ${minEdgeGap(placed).toFixed(2)} units)`,
   );
 }
 
@@ -83,6 +115,7 @@ test("repulsion: thirteen people in one area do not overlap", () => {
   // Before the fix this shape had 23 overlapping pairs, the
   // closest two people 42 units apart where 84 are needed.
   assertNoOverlap(placed, "thirteen people in Home");
+  assertVisibleGap(placed, "thirteen people in Home");
   // And they are no longer squeezed into the old fixed ±0.45 rad
   // spread: thirteen people need about 1.8 rad of arc to sit one
   // node apart on the ring.
@@ -143,6 +176,7 @@ test("repulsion: the screenshot shape has no overlapping nodes", () => {
   );
   assert.equal(placed.length, 16);
   assertNoOverlap(placed, "screenshot shape");
+  assertVisibleGap(placed, "screenshot shape");
   // Nobody is flung off the canvas by the repulsion.
   for (const p of placed) {
     assert.ok(
@@ -154,6 +188,74 @@ test("repulsion: the screenshot shape has no overlapping nodes", () => {
   const centre = placed.find((p) => p.node.kind === "centre");
   assert.equal(centre.x, 0);
   assert.equal(centre.y, 0);
+});
+
+// --- The reported failure: nodes at the minimum distance still
+// looked like one blob, and a relationship label was truncated ---
+
+test("repulsion: Jason's vault shape has a visible gap between neighbours", () => {
+  // The shape from the 18:23 screenshot on 8 December 2026: centre,
+  // 2 areas, 13 people — five in Home, one in Work, seven with no
+  // area — and one connected relationship web. Names here are
+  // invented; only the shape is reproduced. On the build before
+  // this fix the closest pair (two people in Home, and a Home
+  // person with a no-area person) sat exactly at the minimum
+  // distance with an 8-unit edge gap — about six screen pixels —
+  // so they still looked like one blob.
+  const store = new VaultStore();
+  store.addCentre("Me");
+  const home = store.addBranch("Home");
+  const work = store.addBranch("Work");
+  const ids = {};
+  for (const n of ["Ann", "Beth", "Cara", "Dan", "Ella"]) {
+    ids[n] = store.addPerson(n, [home]);
+  }
+  ids["Fred"] = store.addPerson("Fred", [work]);
+  for (const n of ["Gus", "Hana", "Ivan", "June", "Karl", "Lena", "Milo"]) {
+    ids[n] = store.addPerson(n);
+  }
+  const R = (a, b, l) => store.addRelationship(ids[a], ids[b], l);
+  R("Gus", "Hana", "Husband");
+  R("Gus", "Ann", "Father");
+  R("Hana", "Ann", "Mother");
+  R("Hana", "Cara", "Mother");
+  R("Ann", "Cara", "Mother");
+  R("Beth", "Cara", "Daughter");
+  R("Cara", "Dan", "Daughter");
+  R("Ivan", "June", "Brother");
+  R("Ivan", "Karl", "Brother");
+  R("June", "Karl", "Sister");
+  R("June", "Lena", "Daughter");
+  R("June", "Milo", "Daughter");
+  R("Karl", "Lena", "Son");
+  R("Karl", "Milo", "Son");
+  R("Lena", "Milo", "Partner");
+  const placed = layoutGraph(
+    store.allNodes(),
+    store.allEdges(),
+    store.relationships(),
+  );
+  assert.equal(placed.length, 16);
+  assertNoOverlap(placed, "Jason's vault shape");
+  // The failure this test exists for: the closest pair must have
+  // daylight between the discs, not just no overlap.
+  assertVisibleGap(placed, "Jason's vault shape");
+  // And the five people in Home must not all be squeezed to the
+  // minimum: neighbours in Home keep a real gap too.
+  const byId = new Map(placed.map((p) => [p.node.id, p]));
+  const homePeople = ["Ann", "Beth", "Cara", "Dan", "Ella"]
+    .map((n) => byId.get(ids[n]))
+    .sort((a, b) => Math.atan2(a.y, a.x) - Math.atan2(b.y, b.x));
+  for (let i = 0; i < homePeople.length - 1; i++) {
+    const d = Math.hypot(
+      homePeople[i].x - homePeople[i + 1].x,
+      homePeople[i].y - homePeople[i + 1].y,
+    );
+    assert.ok(
+      d >= 100,
+      `neighbours in Home must keep a visible gap (got ${d.toFixed(1)})`,
+    );
+  }
 });
 
 // --- Determinism and the centre node ---
@@ -258,7 +360,10 @@ test("repelNodes: two nodes on exactly the same point are separated, determinist
   const second = repelNodes([a, b]);
   assert.deepEqual(second, first);
   const d = Math.hypot(first[0].x - first[1].x, first[0].y - first[1].y);
-  assert.ok(d >= 84 - 0.1, `coincident nodes must end a node apart (got ${d})`);
+  assert.ok(
+    d >= minNodeDistance("person", "person") - 0.1,
+    `coincident nodes must end a node apart (got ${d})`,
+  );
 });
 
 test("repelNodes: the centre node is pinned when another node lands on it", () => {
@@ -268,5 +373,8 @@ test("repelNodes: the centre node is pinned when another node lands on it", () =
   assert.equal(settled[0].x, 0);
   assert.equal(settled[0].y, 0);
   const d = Math.hypot(settled[1].x, settled[1].y);
-  assert.ok(d >= 94 - 0.1, `a person on the centre must be pushed a node away (got ${d})`);
+  assert.ok(
+    d >= minNodeDistance("centre", "person") - 0.1,
+    `a person on the centre must be pushed a node away (got ${d})`,
+  );
 });

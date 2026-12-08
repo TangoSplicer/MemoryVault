@@ -849,4 +849,50 @@ test("graph repulsion: nodes repel so two can never sit on top of each other", (
     tests.includes("thirteen people in one area"),
     "repulsion must be tested on the crowded-area shape",
   );
+  // The 8-unit clearance stopped discs overlapping but left them
+  // 8 units apart — about six screen pixels — so two nodes at the
+  // minimum distance still looked like one blob. The clearance
+  // must be a gap you can actually see.
+  assert.ok(
+    graph.includes("export const NODE_CLEARANCE = 40"),
+    "the clearance between nodes must be a visible gap, not just anti-touch",
+  );
+  assert.ok(
+    tests.includes("Jason's vault shape"),
+    "repulsion must be tested on the reported vault shape, with a visible gap",
+  );
+  // Relationship labels used to render before the nodes, so a node
+  // disc could hide a label — a label whose midpoint landed on a
+  // node came out truncated, e.g. "Dr" for "Daughter". Labels must
+  // render after the nodes.
+  assert.ok(
+    screen.includes("relLabels"),
+    "relationship labels must be rendered separately from the lines",
+  );
+  assert.ok(
+    screen.indexOf("{relLabels}") > screen.indexOf("placed.map"),
+    "relationship labels must render after the nodes, never under them",
+  );
+  // The version on Home must agree with app.json and package.json,
+  // so the build on the phone can always be told apart from the last.
+  const version = read("src/lib/version.ts");
+  const appJson = JSON.parse(read("app.json"));
+  const packageJson = JSON.parse(read("package.json"));
+  const match = version.match(/APP_VERSION = "([^"]+)"/);
+  assert.ok(match, "the app version must be declared in one place");
+  assert.equal(
+    appJson.expo.version,
+    match[1],
+    "app.json version must match the version shown on Home",
+  );
+  assert.equal(
+    packageJson.version,
+    match[1],
+    "package.json version must match the version shown on Home",
+  );
+  const home = read("src/screens/HomeScreen.tsx");
+  assert.ok(
+    home.includes("Version {APP_VERSION}"),
+    "Home must show the app version so the build on the phone can be identified",
+  );
 });
