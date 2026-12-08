@@ -15,9 +15,42 @@
  * ancestors of every shown node (centre → area → person), so the
  * graph stays connected and readable instead of showing floating
  * items with no context.
+ *
+ * Repulsion: after the ring/cluster placement, a deterministic
+ * repulsion pass (see repelNodes) pushes any two nodes apart until
+ * they are at least their combined radii plus a small clearance
+ * apart, so two nodes can never sit on top of each other. Nodes
+ * stay anchored near their ring/cluster position — the pass is a
+ * weak spring back to the placed position plus full repulsion —
+ * and the centre node never moves. No random jitter: the same vault
+ * always draws the same way.
  */
 
 import type { Edge, NodeKind, Relationship, VaultNode } from "./types";
+
+/**
+ * Node diameters on the canvas, in layout units. This is the single
+ * source of truth for node size: GraphScreen imports it to draw the
+ * nodes, and the layout uses it to work out how far apart two nodes
+ * must sit. Keep the two in step — if a size changes here, the
+ * drawn node and the repulsion distance change together.
+ */
+export const NODE_SIZE: Record<NodeKind, number> = {
+  centre: 96,
+  branch: 84,
+  person: 76,
+  memory: 64,
+  event: 64,
+  reminder: 64,
+};
+
+/** Clearance between two node discs, in layout units, on top of their radii. */
+export const NODE_CLEARANCE = 8;
+
+/** Minimum centre-to-centre distance between two nodes of these kinds. */
+export function minNodeDistance(a: NodeKind, b: NodeKind): number {
+  return (NODE_SIZE[a] + NODE_SIZE[b]) / 2 + NODE_CLEARANCE;
+}
 
 /**
  * The relationship edges to draw for a set of shown nodes: a
@@ -203,7 +236,13 @@ export interface PlacedNode {
  * node ("Just for me") ring the centre itself on a radius of 170 —
  * inside the areas ring, so they are clearly the centre's own.
  * Children are spread evenly, so nodes do not sit in a clump or
- * overlap for a reasonable number of nodes.
+ * overlap for a reasonable number of nodes — and the spread grows
+ * with the number of children, so a crowded area spreads wider
+ * instead of piling people on top of each other. Finally a
+ * deterministic repulsion pass (repelNodes) guarantees no two nodes
+ * overlap at all, even in a crowded vault: a node may leave its
+ * exact ring radius to achieve that, but it stays anchored near
+ * its placed position and the centre node never moves.
  * A person in more than one area is placed once, at the average
  * angle of their areas, with an edge drawn to each area — so they
  * are reachable from both, instead of being drawn twice or hidden
@@ -248,6 +287,138 @@ function distToSegment(
   const cx = ax + t * dx;
   const cy = ay + t * dy;
   return Math.hypot(px - cx, py - cy);
+}
+
+/** Farthest a node may be pushed from the centre, in layout units. */
+export const MAX_NODE_RADIUS = 1200;
+
+/**
+ * Deterministic repulsion: push any two nodes apart until they are
+ * at least minNodeDistance apart, so two nodes can never sit on top
+ * of each other.
+ *
+ * How it works: fixed iterations, no randomness, pairs visited in
+ * the order given — so the same input always gives the same output.
+ * Each iteration, every overlapping pair is pushed apart along the
+ * line between their centres, by exactly the overlap (half each,
+ * or the full overlap onto the other node when one of the pair is
+ * the centre node, which never moves). A weak spring (3% per
+ * iteration) pulls every other node back toward its placed position,
+ * so nodes stay anchored near their ring/cluster position instead
+ * of drifting across the canvas. Two nodes placed at exactly the
+ * same point are pushed apart along a deterministic direction
+ * (golden-angle step by pair index), never a random one. After the
+ * anchored phase, a repulsion-only phase runs until no pair
+ * overlaps (or a fixed cap) — that is the guarantee: the spring
+ * can never hold two nodes closer than the minimum, because the
+ * last phase has no spring in it. Positions are clamped to
+ * MAX_NODE_RADIUS so a crowded vault cannot fling a node off the
+ * canvas; a node that must leave its exact ring radius to avoid
+ * overlapping another node does so — the rings are targets, not
+ * rails, once the vault is crowded enough that the ring cannot hold
+ * everyone apart.
+ *
+ * No edge attraction is added: cluster ordering already puts
+ * connected people next to each other, and an attraction force
+ * would fight the repulsion and the anchor and make the result
+ * harder to reason about. Repulsion alone, plus the ordering, is
+ * what keeps connected nodes near each other.
+ */
+export function repelNodes(placed: PlacedNode[]): PlacedNode[] {
+  const points = placed.map((p) => ({ node: p.node, x: p.x, y: p.y }));
+  const anchors = placed.map((p) => ({ x: p.x, y: p.y }));
+  const centreIndex = points.findIndex((p) => p.node.kind === "centre");
+
+  const clampRadius = (pt: { x: number; y: number }) => {
+    const r = Math.hypot(pt.x, pt.y);
+    if (r > MAX_NODE_RADIUS) {
+      pt.x = (pt.x / r) * MAX_NODE_RADIUS;
+      pt.y = (pt.y / r) * MAX_NODE_RADIUS;
+    }
+  };
+
+  // Largest overlap remaining, in layout units (0 when separated).
+  const maxOverlap = (): number => {
+    let worst = 0;
+    for (let i = 0; i < points.length; i++) {
+      for (let j = i + 1; j < points.length; j++) {
+        const d = Math.hypot(
+          points[i].x - points[j].x,
+          points[i].y - points[j].y,
+        );
+        const need = minNodeDistance(
+          points[i].node.kind,
+          points[j].node.kind,
+        );
+        worst = Math.max(worst, need - d);
+      }
+    }
+    return worst;
+  };
+
+  // One repulsion sweep over every pair, in fixed order.
+  const pushApart = () => {
+    for (let i = 0; i < points.length; i++) {
+      for (let j = i + 1; j < points.length; j++) {
+        const a = points[i];
+        const b = points[j];
+        const need = minNodeDistance(a.node.kind, b.node.kind);
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let d = Math.hypot(dx, dy);
+        if (d >= need) continue;
+        if (d < 1e-6) {
+          // Exactly on top of each other: push apart along a
+          // deterministic direction, never a random one.
+          const angle = ((i * 2.399963 + j * 1.618034) % (2 * Math.PI));
+          dx = Math.cos(angle);
+          dy = Math.sin(angle);
+          d = 1;
+        } else {
+          dx /= d;
+          dy /= d;
+        }
+        const overlap = need - d;
+        if (i === centreIndex) {
+          b.x += dx * overlap;
+          b.y += dy * overlap;
+        } else if (j === centreIndex) {
+          a.x -= dx * overlap;
+          a.y -= dy * overlap;
+        } else {
+          a.x -= dx * (overlap / 2);
+          a.y -= dy * (overlap / 2);
+          b.x += dx * (overlap / 2);
+          b.y += dy * (overlap / 2);
+        }
+        clampRadius(a);
+        clampRadius(b);
+      }
+    }
+  };
+
+  // Anchored phase: repulsion plus a weak spring back to the placed
+  // position, so nodes stay near their ring/cluster spot.
+  for (let step = 0; step < 300 && maxOverlap() > 0.05; step++) {
+    pushApart();
+    for (let i = 0; i < points.length; i++) {
+      if (i === centreIndex) continue;
+      points[i].x += (anchors[i].x - points[i].x) * 0.03;
+      points[i].y += (anchors[i].y - points[i].y) * 0.03;
+      clampRadius(points[i]);
+    }
+  }
+  // Guarantee phase: repulsion only, no spring — the spring can
+  // never hold two nodes closer than the minimum after this. It
+  // runs until the largest remaining overlap is at most 0.05
+  // layout units — a twentieth of a unit, invisible against nodes
+  // 64–96 wide (the last fraction is floating-point noise in the
+  // distance itself, not a visible overlap).
+  for (let step = 0; step < 200 && maxOverlap() > 0.05; step++) {
+    pushApart();
+  }
+
+  return points.map((p) => ({ node: p.node, x: p.x, y: p.y }));
 }
 
 /**
@@ -476,10 +647,17 @@ export function layoutGraph(
       .map((a) => branchAngle.get(a.id))
       .filter((a): a is number => a !== undefined);
     // Spread people sharing an area so they do not sit on top of
-    // each other: offset within ±0.45 rad around the area angle.
-    // Within an area, people are ordered by their connected group,
-    // so linked people sit next to each other. People with no area
-    // are spread evenly around the ring, in cluster order, instead.
+    // each other. The spread is not fixed: it grows with the number
+    // of people in the area, so that neighbours are at least one
+    // node apart on the ring. A fixed ±0.45 rad spread squeezes
+    // thirteen people into 4.3° steps — about 42 units apart at
+    // radius 560, while a person node is 76 wide — so they piled
+    // on top of each other. The minimum step here is the angle
+    // whose chord at radius 560 is one person node plus clearance
+    // (84 units): 2·asin(42/560) ≈ 0.15 rad. Within an area, people
+    // are ordered by their connected group, so linked people sit
+    // next to each other. People with no area are spread evenly
+    // around the ring, in cluster order, instead.
     const siblings = areas.length > 0
       ? childrenOf(areas[0].id)
           .filter((n) => n.kind === "person")
@@ -494,11 +672,16 @@ export function layoutGraph(
       pAngle = noAreaAngleById.get(person.id) ?? -Math.PI / 2;
     } else {
       const baseAngle = angles.reduce((sum, a) => sum + a, 0) / angles.length;
+      const minStep = 2 * Math.asin(42 / 560);
       const spread =
         siblings.length > 1
-          ? (indexInArea / (siblings.length - 1) - 0.5) * 0.9
+          ? Math.max(0.9, (siblings.length - 1) * minStep)
           : 0;
-      pAngle = baseAngle + spread;
+      pAngle =
+        baseAngle +
+        (siblings.length > 1
+          ? (indexInArea / (siblings.length - 1) - 0.5) * spread
+          : 0);
     }
     const px = Math.cos(pAngle) * 560;
     const py = Math.sin(pAngle) * 560;
@@ -526,7 +709,13 @@ export function layoutGraph(
       return true;
     });
     items.forEach((item, k) => {
-      const itemSpread = items.length > 1 ? 0.5 : 0;
+      // Same adaptive spread as for people: the total spread grows
+      // with the number of items, so neighbours stay at least one
+      // item node apart on the ring (a 72-unit chord at radius 800
+      // is about 0.09 rad). A fixed 0.5 rad spread would pile up
+      // six or more items on one person.
+      const itemSpread =
+        items.length > 1 ? Math.max(0.5, (items.length - 1) * 0.1) : 0;
       const iAngle =
         pAngle +
         (items.length > 1 ? (k / (items.length - 1) - 0.5) * itemSpread : 0);
@@ -602,8 +791,16 @@ export function layoutGraph(
     });
   });
 
+  // Repulsion last: push any two nodes apart until no two overlap.
+  // The ring/cluster placement above is the anchor — repulsion
+  // keeps nodes near it, and only moves a node off its exact ring
+  // radius when that is what it takes to stop an overlap. The
+  // centre node never moves.
+  const settled = repelNodes([...placed.values()]);
+  const settledById = new Map(settled.map((p) => [p.node.id, p]));
+
   return nodes
-    .map((n) => placed.get(n.id))
+    .map((n) => settledById.get(n.id))
     .filter((p): p is PlacedNode => p !== undefined);
 }
 
