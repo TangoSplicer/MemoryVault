@@ -57,6 +57,13 @@ export const RELATIONSHIP_SUGGESTIONS = [
   "Father",
   "Brother",
   "Sister",
+  "Grandmother",
+  "Grandfather",
+  "Uncle",
+  "Auntie",
+  "Nephew",
+  "Niece",
+  "Cousin",
   "Partner",
   "Friend",
   "Colleague",
@@ -77,6 +84,8 @@ export interface ItemOptions {
   recursYearly?: boolean;
   /** Saved through Quick capture, not yet tidied up. Any kind. */
   quickCapture?: boolean;
+  /** On the family tree (people only — the centre node is always on it). */
+  onTree?: boolean;
 }
 
 function validDate(value: string): boolean {
@@ -276,8 +285,11 @@ export class VaultStore {
     this.restoring = true;
     try {
       // A vault saved before Batch 2 has no pinned/tags/recursYearly/
-      // quickCapture fields — fill in the defaults instead of
+      // quickCapture fields, and one saved before the family tree
+      // has no onTree field — fill in the defaults instead of
       // leaving them undefined, so old saved vaults still load.
+      // onTree defaults OFF for everyone except the centre node:
+      // nothing is silently put on the tree by an update.
       this.nodes = new Map(
         snapshot.nodes.map((n) => [
           n.id,
@@ -287,6 +299,7 @@ export class VaultStore {
             tags: Array.isArray(n.tags) ? [...n.tags] : [],
             recursYearly: n.recursYearly ?? false,
             quickCapture: n.quickCapture ?? false,
+            onTree: n.kind === "centre" ? true : (n.onTree ?? false),
           },
         ]),
       );
@@ -330,6 +343,11 @@ export class VaultStore {
       tags: options.tags ? [...options.tags] : [],
       recursYearly: options.recursYearly ?? false,
       quickCapture: options.quickCapture ?? false,
+      // The centre node is always on the family tree (it is you,
+      // the root); everyone else starts off it until they are put
+      // on it — from the family builder, a tree prompt, or the
+      // toggle in their quick view. Never silently on.
+      onTree: kind === "centre" ? true : (options.onTree ?? false),
     });
     this.changed();
     return id;
@@ -363,6 +381,43 @@ export class VaultStore {
       throw new Error("The centre node is already set up.");
     }
     return this.addNode("centre", name);
+  }
+
+  /**
+   * Family-tree membership. A person is either on the tree or not.
+   * The centre node is always on it. Putting someone on the tree —
+   * or taking them off it — never deletes them, their
+   * relationships or their memories: it only changes whether they
+   * appear in the pedigree view. Old vaults load with everyone off
+   * the tree except the centre node.
+   */
+  isOnTree(personId: string): boolean {
+    const node = this.nodes.get(personId);
+    if (!node) return false;
+    return node.kind === "centre" ? true : node.onTree;
+  }
+
+  /** Every person on the family tree, in the order they were added. */
+  treeMembers(): VaultNode[] {
+    return this.people().filter((p) => p.onTree);
+  }
+
+  /** Put a person on the family tree, or take them off it. People
+   *  only — the centre node is always on it, so asking to move it
+   *  does nothing instead of throwing (the quick-view toggle can
+   *  be tapped for the centre node too, and must not error).
+   *  Taking someone off never deletes them or anything of theirs. */
+  setOnTree(personId: string, onTree: boolean): void {
+    const node = this.nodes.get(personId);
+    if (!node) {
+      throw new Error("Only a person can be put on the family tree.");
+    }
+    if (node.kind === "centre") return;
+    if (node.kind !== "person") {
+      throw new Error("Only a person can be put on the family tree.");
+    }
+    node.onTree = onTree;
+    this.changed();
   }
 
   /**

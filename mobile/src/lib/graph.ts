@@ -52,6 +52,55 @@ export const NODE_SIZE: Record<NodeKind, number> = {
  * one blob. 40 units is a gap you can actually see. */
 export const NODE_CLEARANCE = 40;
 
+/**
+ * Relationship labels are hidden until the graph is zoomed to this
+ * scale (1.6× — the same scale Focus uses). At the default zoom a
+ * dense web of relationships is a wall of label pills piled on top
+ * of each other; zoomed in, the labels are readable and have room.
+ * The selected node's detail below the canvas always shows its
+ * relationship labels in full, at any zoom.
+ */
+export const REL_LABEL_ZOOM = 1.6;
+
+/**
+ * A crowded area: when the spread its people would need exceeds
+ * this (2.0 rad, about 115°), the wedge is abandoned — its people
+ * wrap the full circle around their area node instead of bunching
+ * into an arc. Thirteen people in one area need a 2.49 rad spread,
+ * so they are crowded; ten people need 1.89 rad, so they stay in
+ * the wedge.
+ */
+export const CROWDED_SPREAD_RADIANS = 2.0;
+
+/** Smallest circle an area's people may ring around their area node. */
+export const AREA_CIRCLE_BASE_RADIUS = 240;
+/** Largest circle, so a very crowded area cannot push its people off the canvas. */
+export const AREA_CIRCLE_MAX_RADIUS = 480;
+
+/**
+ * The circle a crowded area's people ring around their area node.
+ * The radius grows with headcount: the circumference must hold one
+ * person node plus the visible clearance (116 units) per person,
+ * so radius = count × 116 / 2π, never below the base radius and
+ * never above the maximum. The area node itself sits at the centre
+ * of that circle, `areaRadius` from the canvas centre, so the
+ * circle clears the centre node instead of fanning lines out of
+ * the middle.
+ */
+export function crowdedAreaCircle(count: number): {
+  peopleRadius: number;
+  areaRadius: number;
+} {
+  const needed = Math.ceil(
+    (count * minNodeDistance("person", "person")) / (2 * Math.PI),
+  );
+  const peopleRadius = Math.min(
+    AREA_CIRCLE_MAX_RADIUS,
+    Math.max(AREA_CIRCLE_BASE_RADIUS, needed),
+  );
+  return { peopleRadius, areaRadius: peopleRadius + AREA_CIRCLE_BASE_RADIUS };
+}
+
 /** Minimum centre-to-centre distance between two nodes of these kinds. */
 export function minNodeDistance(a: NodeKind, b: NodeKind): number {
   return (NODE_SIZE[a] + NODE_SIZE[b]) / 2 + NODE_CLEARANCE;
@@ -633,13 +682,76 @@ export function layoutGraph(
     noAreaAngles,
     noAreaRelSegments,
   );
+  // Crowded areas, worked out before placing anything: an area
+  // whose people would need a spread wider than
+  // CROWDED_SPREAD_RADIANS stops being a wedge. Its people ring
+  // the full circle around the area node, the circle grows with
+  // headcount, and the area node moves out to the centre of that
+  // circle (see crowdedAreaCircle). People in two areas use the
+  // first crowded one they belong to, in area order.
+  const personMinStep =
+    2 * Math.asin(minNodeDistance("person", "person") / 2 / 560);
+  const areaCrowd = new Map<
+    string,
+    { peopleRadius: number; areaRadius: number; people: VaultNode[] }
+  >();
+  for (const branch of branches) {
+    const inArea = childrenOf(branch.id)
+      .filter((n) => n.kind === "person")
+      .sort(
+        (a, b) =>
+          (clusterRank.get(a.id) ?? 0) - (clusterRank.get(b.id) ?? 0),
+      );
+    const spread =
+      inArea.length > 1
+        ? Math.max(0.9, (inArea.length - 1) * personMinStep)
+        : 0;
+    if (spread > CROWDED_SPREAD_RADIANS) {
+      areaCrowd.set(branch.id, {
+        ...crowdedAreaCircle(inArea.length),
+        people: inArea,
+      });
+    }
+  }
   branches.forEach((branch, i) => {
     const angle = chosenAngles[i];
     branchAngle.set(branch.id, angle);
-    const bx = Math.cos(angle) * 280;
-    const by = Math.sin(angle) * 280;
+    const crowd = areaCrowd.get(branch.id);
+    // A crowded area's node moves out to the centre of its
+    // people's circle; a quiet area stays on the 280 ring.
+    const radius = crowd ? crowd.areaRadius : 280;
+    const bx = Math.cos(angle) * radius;
+    const by = Math.sin(angle) * radius;
     placed.set(branch.id, { node: branch, x: bx, y: by });
   });
+  // Where each person in a crowded area stands on their area's
+  // circle: evenly spaced around the full circle, in cluster
+  // order, starting at the area's own angle (the outermost point).
+  // The angle stored here is the direction from the area node to
+  // the person — it is also the outward direction their items
+  // ring around them.
+  const crowdedSpot = new Map<
+    string,
+    { cx: number; cy: number; angle: number; radius: number }
+  >();
+  for (const branch of [...branches].sort(
+    (a, b) => nodeNum(a.id) - nodeNum(b.id),
+  )) {
+    const crowd = areaCrowd.get(branch.id);
+    if (!crowd) continue;
+    const areaPos = placed.get(branch.id);
+    if (!areaPos) continue;
+    const angle = branchAngle.get(branch.id) ?? -Math.PI / 2;
+    crowd.people.forEach((person, i) => {
+      if (crowdedSpot.has(person.id)) return;
+      crowdedSpot.set(person.id, {
+        cx: areaPos.x,
+        cy: areaPos.y,
+        angle: angle + (2 * Math.PI * i) / crowd.people.length,
+        radius: crowd.peopleRadius,
+      });
+    });
+  }
 
   // People: one placement each, at the average angle of their areas
   // (a person in one area sits at that area's angle; a person in
@@ -674,9 +786,21 @@ export function layoutGraph(
           )
       : [];
     const indexInArea = siblings.findIndex((s) => s.id === person.id);
+    // A person in a crowded area stands on their area's circle,
+    // around the area node — not in a wedge around the canvas
+    // centre. Everyone else keeps the ring placement below.
+    const spot = crowdedSpot.get(person.id);
     let pAngle: number;
-    if (angles.length === 0) {
+    let px: number;
+    let py: number;
+    if (spot) {
+      pAngle = spot.angle;
+      px = spot.cx + Math.cos(spot.angle) * spot.radius;
+      py = spot.cy + Math.sin(spot.angle) * spot.radius;
+    } else if (angles.length === 0) {
       pAngle = noAreaAngleById.get(person.id) ?? -Math.PI / 2;
+      px = Math.cos(pAngle) * 560;
+      py = Math.sin(pAngle) * 560;
     } else {
       const baseAngle = angles.reduce((sum, a) => sum + a, 0) / angles.length;
       const minStep =
@@ -690,9 +814,9 @@ export function layoutGraph(
         (siblings.length > 1
           ? (indexInArea / (siblings.length - 1) - 0.5) * spread
           : 0);
+      px = Math.cos(pAngle) * 560;
+      py = Math.sin(pAngle) * 560;
     }
-    const px = Math.cos(pAngle) * 560;
-    const py = Math.sin(pAngle) * 560;
     placed.set(person.id, { node: person, x: px, y: py });
 
     // This person's items. An item owned by the centre node is
@@ -722,6 +846,25 @@ export function layoutGraph(
       // item node plus the visible clearance apart on the ring (a
       // 104-unit chord at radius 800 is about 0.13 rad). A fixed
       // 0.5 rad spread would pile up six or more items on one person.
+      // Around a person in a crowded area, items ring the person
+      // instead: 200 units out, centred on the outward direction
+      // from their area node, so they stay outside the people's
+      // circle rather than inside it.
+      if (spot) {
+        const itemStep =
+          2 * Math.asin(minNodeDistance("memory", "memory") / 2 / 200);
+        const itemSpread =
+          items.length > 1 ? Math.max(0.5, (items.length - 1) * itemStep) : 0;
+        const iAngle =
+          spot.angle +
+          (items.length > 1 ? (k / (items.length - 1) - 0.5) * itemSpread : 0);
+        placed.set(item.id, {
+          node: item,
+          x: px + Math.cos(iAngle) * 200,
+          y: py + Math.sin(iAngle) * 200,
+        });
+        return;
+      }
       const itemStep =
         2 * Math.asin(minNodeDistance("memory", "memory") / 2 / 800);
       const itemSpread =

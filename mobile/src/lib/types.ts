@@ -69,6 +69,18 @@ export interface VaultNode {
    * flag — once it has been tidied, it is just a memory.
    */
   quickCapture: boolean;
+  /**
+   * On the family tree. People only (the centre node is always on
+   * the tree — it is you, the root). Off by default for everyone
+   * else: a person can be connected by relationships and memories
+   * without being on the tree, and can join the tree later — from
+   * the family builder, from a prompt when a relationship brings
+   * them onto it, or from the toggle in their quick view. Removing
+   * someone from the tree never deletes them or anything of theirs;
+   * it only takes them off the tree (and out of the pedigree view).
+   * A vault saved before this field existed loads with it off.
+   */
+  onTree: boolean;
 }
 
 export interface Edge {
@@ -186,4 +198,8 @@ export type Screen =
   /** Search across titles, notes and tags. `query` pre-fills the search, e.g. from a tag chip. */
   | { name: "search"; query?: string }
   /** Edit an existing memory, event or reminder. `ownerId` is whose quick view it was opened from, so a shared item can be removed for that person only. */
-  | { name: "edit"; nodeId: string; ownerId?: string };
+  | { name: "edit"; nodeId: string; ownerId?: string }
+  /** Add family around a focal person — the family-tree builder. */
+  | { name: "family"; focalId?: string }
+  /** Pedigree view of the family tree, generations top-down. */
+  | { name: "tree"; focalId?: string };
