@@ -7,10 +7,12 @@ import {
 } from "react-native-safe-area-context";
 import { CaptureScreen } from "./src/screens/CaptureScreen";
 import { EditScreen } from "./src/screens/EditScreen";
+import { FamilyBuilderScreen } from "./src/screens/FamilyBuilderScreen";
 import { GraphScreen } from "./src/screens/GraphScreen";
 import { HomeScreen } from "./src/screens/HomeScreen";
 import { PersonScreen } from "./src/screens/PersonScreen";
 import { SearchScreen } from "./src/screens/SearchScreen";
+import { TreeScreen } from "./src/screens/TreeScreen";
 import { vaultStore } from "./src/lib/store";
 import { appStorage } from "./src/lib/async-storage";
 import {
@@ -235,6 +237,8 @@ function Shell() {
             openCapture(undefined, kind, forCentre)
           }
           onOpenSearch={() => setScreen({ name: "search" })}
+          onOpenFamily={(focalId) => setScreen({ name: "family", focalId })}
+          onOpenTree={(focalId) => setScreen({ name: "tree", focalId })}
           onEdit={(nodeId, ownerId) =>
             setScreen({ name: "edit", nodeId, ownerId })
           }
@@ -254,6 +258,21 @@ function Shell() {
         <GraphScreen
           onOpenPerson={(personId) => setScreen({ name: "person", personId })}
           onOpenHome={() => setScreen({ name: "home" })}
+        />
+      )}
+      {screen.name === "family" && (
+        <FamilyBuilderScreen
+          focalId={screen.focalId}
+          onDone={() => setScreen({ name: "home" })}
+          onOpenPerson={(personId) => setScreen({ name: "person", personId })}
+        />
+      )}
+      {screen.name === "tree" && (
+        <TreeScreen
+          focalId={screen.focalId}
+          onOpenPerson={(personId) => setScreen({ name: "person", personId })}
+          onOpenHome={() => setScreen({ name: "home" })}
+          onOpenBuilder={(focalId) => setScreen({ name: "family", focalId })}
         />
       )}
       {screen.name === "search" && (
@@ -330,6 +349,14 @@ function Shell() {
           style={styles.tabButton}
         >
           <Text style={styles.tabText}>Graph</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          accessibilityLabel="Family tree"
+          accessibilityRole="button"
+          onPress={() => setScreen({ name: "tree" })}
+          style={styles.tabButton}
+        >
+          <Text style={styles.tabText}>Tree</Text>
         </TouchableOpacity>
         <TouchableOpacity
           accessibilityLabel="Search your vault"
