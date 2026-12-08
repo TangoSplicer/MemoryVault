@@ -13,6 +13,7 @@ import { isoToUK } from "../lib/dates";
 import {
   AREA_SUGGESTIONS,
   EMPTY_FILTERS,
+  NODE_SIZE,
   applyFilters,
   clampZoom,
   filtersActive,
@@ -57,15 +58,6 @@ const KIND_COLOURS: Record<NodeKind, string> = {
   memory: "#8A6D3B",
   event: "#7B5EA7",
   reminder: "#B3541E",
-};
-
-const NODE_SIZE: Record<NodeKind, number> = {
-  centre: 96,
-  branch: 84,
-  person: 76,
-  memory: 64,
-  event: 64,
-  reminder: 64,
 };
 
 const KIND_FILTERS: NodeKind[] = [
