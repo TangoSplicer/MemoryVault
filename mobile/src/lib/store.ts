@@ -75,7 +75,7 @@ export interface ItemOptions {
   tags?: string[];
   /** An event that repeats every year on the same day/month. Events only. */
   recursYearly?: boolean;
-  /** Saved through Quick capture, not yet tidied up. Memories only. */
+  /** Saved through Quick capture, not yet tidied up. Any kind. */
   quickCapture?: boolean;
 }
 
@@ -433,6 +433,30 @@ export class VaultStore {
       return false;
     }
     return this.addEdge(areaId, personId, "has");
+  }
+
+  /**
+   * Remove an existing person from an area. Returns false when they
+   * were not in that area. Removing their last area is fine — they
+   * simply become a person with no area, and stay in the vault; they
+   * are never stranded or deleted by this.
+   */
+  removePersonFromArea(personId: string, areaId: string): boolean {
+    const person = this.nodes.get(personId);
+    const area = this.nodes.get(areaId);
+    if (!person || person.kind !== "person") {
+      throw new Error("That person is not in the vault.");
+    }
+    if (!area || area.kind !== "branch") {
+      throw new Error("That area is not in the vault.");
+    }
+    const index = this.edges.findIndex(
+      (e) => e.from === areaId && e.to === personId,
+    );
+    if (index === -1) return false;
+    this.edges.splice(index, 1);
+    this.changed();
+    return true;
   }
 
   /** People directly under an area. A person in two areas counts in both. */
@@ -930,6 +954,43 @@ export class VaultStore {
     return id;
   }
 
+  /**
+   * Add the same relationship to several people at once — e.g. a
+   * mother of two children, entered once, not once per child. The
+   * label says how `from` relates to each person picked.
+   * Partial success, by design: a person the relationship already
+   * exists for is skipped (listed in `skipped`, with the reason) and
+   * the others are still saved, so one duplicate never loses the
+   * rest. A label is still required, and the two ends must still be
+   * different people.
+   */
+  addRelationships(
+    fromId: string,
+    toIds: string[],
+    label: string,
+  ): {
+    saved: string[];
+    skipped: { toId: string; reason: string }[];
+  } {
+    const cleanLabel = label.trim();
+    if (cleanLabel === "") {
+      throw new Error("Add a label for the relationship — e.g. Wife.");
+    }
+    const saved: string[] = [];
+    const skipped: { toId: string; reason: string }[] = [];
+    for (const toId of [...new Set(toIds)]) {
+      try {
+        saved.push(this.addRelationship(fromId, toId, cleanLabel));
+      } catch (err) {
+        skipped.push({
+          toId,
+          reason: err instanceof Error ? err.message : "Could not save that.",
+        });
+      }
+    }
+    return { saved, skipped };
+  }
+
   /** Remove a relationship. Returns false when there is no such id. */
   removeRelationship(id: string): boolean {
     const index = this.relationshipList.findIndex((r) => r.id === id);
@@ -1423,28 +1484,85 @@ export class VaultStore {
     );
   }
 
-  /** Memories saved through Quick capture that have not been tidied up yet. Newest first. */
+  /** Items saved through Quick capture that have not been tidied up yet. Newest first. */
   quickCaptures(): VaultNode[] {
     return this.allNodes()
-      .filter((n) => n.kind === "memory" && n.quickCapture)
+      .filter((n) => n.quickCapture)
       .sort((a, b) => numericId(b.id) - numericId(a.id));
   }
 
   /**
-   * Save a memory fast, just for me: one line of text, nothing else
-   * to fill in. It lands in the Quick captures list on Home, flagged
-   * so it can be tidied up later — link people, add a date — through
-   * the normal edit flow. Text only: there is no voice recording
-   * (see the Quick capture section on Home, which says so plainly).
+   * Save something fast from Quick capture: one line of text, plus
+   * who it is for, what kind it is and a date where the kind needs
+   * one — all from the quick entry itself, without opening the full
+   * Capture form. It lands in the Quick captures list on Home,
+   * flagged so it can be tidied up later through the normal edit
+   * flow. Text only: there is no voice recording (see the Quick
+   * capture section on Home, which says so plainly).
+   *
+   * Defaults keep the old one-line call working: a memory, just for
+   * me, no date. Memories take a happened date, events and reminders
+   * take a date of their own; a notification needs a date, and a
+   * thing to remember belongs to exactly one owner — centre or one
+   * person — so picking more than one for a reminder is refused
+   * instead of silently saving it for the first.
    */
-  addQuickCapture(title: string): string {
+  addQuickCapture(
+    title: string,
+    opts: {
+      kind?: "memory" | "event" | "reminder";
+      ownerIds?: string[];
+      /** ISO date: the event/reminder date, or the memory's happened date. */
+      date?: string;
+      notify?: boolean;
+    } = {},
+  ): string {
     const centre = this.centre();
     if (!centre) {
       throw new Error("Set up your centre node first.");
     }
-    return this.addLinkedToOwners([centre.id], "memory", title, "", "", "has", {
-      quickCapture: true,
-    });
+    const kind = opts.kind ?? "memory";
+    const ownerIds = opts.ownerIds ?? [centre.id];
+    if (ownerIds.length === 0) {
+      throw new Error("Choose who this is for — Just for me, or a person.");
+    }
+    for (const ownerId of ownerIds) {
+      const owner = this.nodes.get(ownerId);
+      if (!owner || (owner.kind !== "centre" && owner.kind !== "person")) {
+        throw new Error("That person is not in the vault.");
+      }
+    }
+    const date = opts.date ?? "";
+    if (kind === "reminder" && ownerIds.length !== 1) {
+      throw new Error(
+        "A thing to remember belongs to one person — pick just one.",
+      );
+    }
+    if (opts.notify && date === "" && kind !== "memory") {
+      throw new Error(
+        "Pick a date to be notified on, or switch the notification off.",
+      );
+    }
+    if (kind === "memory") {
+      checkDates("", date);
+      return this.addLinkedToOwners(ownerIds, "memory", title, "", "", "has", {
+        happenedDate: date,
+        quickCapture: true,
+      });
+    }
+    checkDates(date, "");
+    return this.addLinkedToOwners(
+      ownerIds,
+      kind,
+      title,
+      "",
+      date,
+      kind === "reminder" ? "remember" : "has",
+      {
+        notify: opts.notify ?? false,
+        quickCapture: true,
+      },
+    );
   }
 
   /**

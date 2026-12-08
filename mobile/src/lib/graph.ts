@@ -209,10 +209,180 @@ export interface PlacedNode {
  * are reachable from both, instead of being drawn twice or hidden
  * under one area only. Nodes with no parent in the drawn set
  * (orphans) go on an outer ring.
+ *
+ * Connected groups stay together: people are ordered around the
+ * ring by their relationship clusters (see personClusterOrder), so
+ * people linked by relationships — or by a shared memory or event —
+ * sit next to each other instead of on opposite sides of the canvas
+ * with a long line crossing the centre. Areas are placed in the gaps
+ * between people, never on top of a person's radial line or on a
+ * relationship line between two people (see chooseBranchAngles), so
+ * adding an area after people already exist does not drop it over
+ * other nodes or connections. The layout stays deterministic: the
+ * same vault always draws the same way, with no random jitter.
  */
+function nodeNum(id: string): number {
+  return Number(id.replace(/^n/, "")) || 0;
+}
+
+/** Smallest circular distance between two angles, in radians. */
+function angularDistance(a: number, b: number): number {
+  const d = Math.abs(a - b) % (2 * Math.PI);
+  return d > Math.PI ? 2 * Math.PI - d : d;
+}
+
+/** Distance from a point to a line segment. */
+function distToSegment(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  let t = lenSq === 0 ? 0 : ((px - ax) * dx + (py - ay) * dy) / lenSq;
+  t = Math.max(0, Math.min(1, t));
+  const cx = ax + t * dx;
+  const cy = ay + t * dy;
+  return Math.hypot(px - cx, py - cy);
+}
+
+/**
+ * Order people so connected groups sit together around the ring.
+ * Two people are connected when they share a relationship (either
+ * direction) or co-own a memory or an event. Connected components
+ * are found by breadth-first search from the lowest-numbered person
+ * in each component, neighbours in id order, and components are
+ * ordered by their lowest-numbered member — so the order is fully
+ * deterministic for a given vault, and people who are actually
+ * connected end up adjacent instead of scattered by creation order.
+ */
+export function personClusterOrder(
+  people: VaultNode[],
+  relationships: Relationship[],
+  edges: Edge[],
+): VaultNode[] {
+  const byId = new Map(people.map((p) => [p.id, p]));
+  const adj = new Map<string, Set<string>>();
+  const link = (a: string, b: string) => {
+    if (a === b || !byId.has(a) || !byId.has(b)) return;
+    if (!adj.has(a)) adj.set(a, new Set());
+    if (!adj.has(b)) adj.set(b, new Set());
+    adj.get(a)?.add(b);
+    adj.get(b)?.add(a);
+  };
+  for (const r of relationships) link(r.fromId, r.toId);
+  // Co-owners of a memory or event are connected too.
+  const ownersByItem = new Map<string, string[]>();
+  for (const e of edges) {
+    const to = byId.get(e.to);
+    const from = byId.get(e.from);
+    if (!to || !from) continue;
+    if (to.kind !== "memory" && to.kind !== "event") continue;
+    const list = ownersByItem.get(e.to) ?? [];
+    list.push(e.from);
+    ownersByItem.set(e.to, list);
+  }
+  for (const owners of ownersByItem.values()) {
+    for (let i = 0; i < owners.length; i++) {
+      for (let j = i + 1; j < owners.length; j++) {
+        link(owners[i], owners[j]);
+      }
+    }
+  }
+  const sorted = [...people].sort((a, b) => nodeNum(a.id) - nodeNum(b.id));
+  const seen = new Set<string>();
+  const components: VaultNode[][] = [];
+  for (const start of sorted) {
+    if (seen.has(start.id)) continue;
+    const component: VaultNode[] = [];
+    const queue = [start];
+    seen.add(start.id);
+    while (queue.length > 0) {
+      const current = queue.shift() as VaultNode;
+      component.push(current);
+      const neighbours = [...(adj.get(current.id) ?? [])]
+        .map((id) => byId.get(id))
+        .filter((n): n is VaultNode => n !== undefined)
+        .sort((a, b) => nodeNum(a.id) - nodeNum(b.id));
+      for (const n of neighbours) {
+        if (!seen.has(n.id)) {
+          seen.add(n.id);
+          queue.push(n);
+        }
+      }
+    }
+    components.push(component);
+  }
+  components.sort(
+    (a, b) => nodeNum(a[0].id) - nodeNum(b[0].id),
+  );
+  return components.flat();
+}
+
+/**
+ * Pick angles for the areas (branches) so a new area never lands on
+ * top of an existing node or connection. With no people without an
+ * area, areas keep the old evenly spaced angles. Otherwise each
+ * area angle is chosen greedily from a 1° grid to maximise its
+ * distance from every person without an area and from every area
+ * already placed — so it lands in a gap between people — and an
+ * angle whose area node would sit on a relationship line between
+ * two people without an area is scored down to near zero. Ties go
+ * to the smallest angle, so the choice is deterministic.
+ */
+export function chooseBranchAngles(
+  count: number,
+  noAreaAngles: number[],
+  noAreaRelSegments: { ax: number; ay: number; bx: number; by: number }[],
+): number[] {
+  if (count === 0) return [];
+  if (noAreaAngles.length === 0) {
+    return Array.from(
+      { length: count },
+      (_, i) => (2 * Math.PI * i) / count - Math.PI / 2,
+    );
+  }
+  const chosen: number[] = [];
+  for (let i = 0; i < count; i++) {
+    let bestAngle = 0;
+    let bestScore = -Infinity;
+    for (let deg = 0; deg < 360; deg++) {
+      const angle = (deg * Math.PI) / 180;
+      let score = Math.min(
+        ...noAreaAngles.map((a) => angularDistance(angle, a)),
+      );
+      if (chosen.length > 0) {
+        score = Math.min(
+          score,
+          ...chosen.map((a) => angularDistance(angle, a)),
+        );
+      }
+      // An area node is 84 wide, so its centre must stay well clear
+      // of any relationship line it is not an endpoint of.
+      const px = Math.cos(angle) * 280;
+      const py = Math.sin(angle) * 280;
+      for (const s of noAreaRelSegments) {
+        const d = distToSegment(px, py, s.ax, s.ay, s.bx, s.by);
+        if (d < 60) score *= d / 60;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestAngle = angle;
+      }
+    }
+    chosen.push(bestAngle);
+  }
+  return chosen;
+}
+
 export function layoutGraph(
   nodes: VaultNode[],
   edges: Edge[],
+  relationships: Relationship[] = [],
 ): PlacedNode[] {
   const placed = new Map<string, PlacedNode>();
   const childrenOf = (id: string): VaultNode[] =>
@@ -232,9 +402,62 @@ export function layoutGraph(
   }
 
   const branches = nodes.filter((n) => n.kind === "branch");
+  const people = nodes.filter((n) => n.kind === "person");
+  // Order people by their connected groups first: relationship
+  // clusters and shared-memory co-owners sit together around the
+  // ring, instead of in creation order on opposite sides.
+  const clusterOrdered = personClusterOrder(people, relationships, edges);
+  const clusterRank = new Map(
+    clusterOrdered.map((p, i) => [p.id, i]),
+  );
+  const noAreaPeople = people.filter(
+    (p) => parentsOf(p.id).filter((n) => n.kind === "branch").length === 0,
+  );
+  // Angles of the people without an area, in cluster order — the
+  // areas are placed in the gaps between them, below.
+  const noAreaAngles = [...noAreaPeople]
+    .sort(
+      (a, b) =>
+        (clusterRank.get(a.id) ?? 0) - (clusterRank.get(b.id) ?? 0),
+    )
+    .map(
+      (_, i) =>
+        (2 * Math.PI * i) / Math.max(noAreaPeople.length, 1) - Math.PI / 2,
+    );
+  const noAreaAngleById = new Map<string, number>();
+  [...noAreaPeople]
+    .sort(
+      (a, b) =>
+        (clusterRank.get(a.id) ?? 0) - (clusterRank.get(b.id) ?? 0),
+    )
+    .forEach((p, i) => {
+      noAreaAngleById.set(
+        p.id,
+        (2 * Math.PI * i) / Math.max(noAreaPeople.length, 1) - Math.PI / 2,
+      );
+    });
+  // Relationship lines between people without an area, as segments
+  // an area node must not sit on.
+  const noAreaRelSegments = relationships
+    .filter((r) => noAreaAngleById.has(r.fromId) && noAreaAngleById.has(r.toId))
+    .map((r) => {
+      const a = noAreaAngleById.get(r.fromId) as number;
+      const b = noAreaAngleById.get(r.toId) as number;
+      return {
+        ax: Math.cos(a) * 560,
+        ay: Math.sin(a) * 560,
+        bx: Math.cos(b) * 560,
+        by: Math.sin(b) * 560,
+      };
+    });
   const branchAngle = new Map<string, number>();
+  const chosenAngles = chooseBranchAngles(
+    branches.length,
+    noAreaAngles,
+    noAreaRelSegments,
+  );
   branches.forEach((branch, i) => {
-    const angle = (2 * Math.PI * i) / Math.max(branches.length, 1) - Math.PI / 2;
+    const angle = chosenAngles[i];
     branchAngle.set(branch.id, angle);
     const bx = Math.cos(angle) * 280;
     const by = Math.sin(angle) * 280;
@@ -244,13 +467,9 @@ export function layoutGraph(
   // People: one placement each, at the average angle of their areas
   // (a person in one area sits at that area's angle; a person in
   // two areas sits between them, with an edge to each).
-  const people = nodes.filter((n) => n.kind === "person");
   // Items shared between two or more people (and not the centre
   // node) are placed later, between their owners — see below.
   const sharedItems = new Map<string, VaultNode>();
-  const noAreaPeople = people.filter(
-    (p) => parentsOf(p.id).filter((n) => n.kind === "branch").length === 0,
-  );
   for (const person of people) {
     const areas = parentsOf(person.id).filter((n) => n.kind === "branch");
     const angles = areas
@@ -258,16 +477,21 @@ export function layoutGraph(
       .filter((a): a is number => a !== undefined);
     // Spread people sharing an area so they do not sit on top of
     // each other: offset within ±0.45 rad around the area angle.
-    // People with no area are spread evenly around the ring instead.
+    // Within an area, people are ordered by their connected group,
+    // so linked people sit next to each other. People with no area
+    // are spread evenly around the ring, in cluster order, instead.
     const siblings = areas.length > 0
-      ? childrenOf(areas[0].id).filter((n) => n.kind === "person")
+      ? childrenOf(areas[0].id)
+          .filter((n) => n.kind === "person")
+          .sort(
+            (a, b) =>
+              (clusterRank.get(a.id) ?? 0) - (clusterRank.get(b.id) ?? 0),
+          )
       : [];
     const indexInArea = siblings.findIndex((s) => s.id === person.id);
     let pAngle: number;
     if (angles.length === 0) {
-      const index = noAreaPeople.findIndex((p) => p.id === person.id);
-      pAngle =
-        (2 * Math.PI * index) / Math.max(noAreaPeople.length, 1) - Math.PI / 2;
+      pAngle = noAreaAngleById.get(person.id) ?? -Math.PI / 2;
     } else {
       const baseAngle = angles.reduce((sum, a) => sum + a, 0) / angles.length;
       const spread =
