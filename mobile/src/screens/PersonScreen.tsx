@@ -8,9 +8,16 @@ import {
   View,
 } from "react-native";
 import { RELATIONSHIP_SUGGESTIONS, vaultStore } from "../lib/store";
-import { treePromptForRelationship, type TreePrompt } from "../lib/family";
-import { isoToUK } from "../lib/dates";
+import {
+  familyGroupName,
+  treePromptForRelationship,
+  type TreePrompt,
+} from "../lib/family";
+import { isoToUK, ukToISO } from "../lib/dates";
 import { MemoryRow } from "./MemoryRow";
+import { Accordion } from "../components/Accordion";
+import { PersonPicker } from "../components/PersonPicker";
+import { SelectDropdown } from "../components/SelectDropdown";
 import type { CaptureKind, VaultNode } from "../lib/types";
 
 /**
@@ -131,9 +138,29 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
   const [otherIds, setOtherIds] = useState<string[]>([]);
   const [pickedLabel, setPickedLabel] = useState("");
   const [customLabel, setCustomLabel] = useState("");
+  const [noteInput, setNoteInput] = useState("");
   const [formError, setFormError] = useState("");
   const [areaError, setAreaError] = useState("");
+  // Edit the note on one saved relationship, inline.
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [editingNoteText, setEditingNoteText] = useState("");
   const [confirmRemovePerson, setConfirmRemovePerson] = useState(false);
+  // Birth and death dates for this person, DD/MM/YYYY as typed.
+  const [birthInput, setBirthInput] = useState(
+    view ? isoToUK(view.person.birthDate ?? "") : "",
+  );
+  const [deathInput, setDeathInput] = useState(
+    view ? isoToUK(view.person.deathDate ?? "") : "",
+  );
+  const [datesError, setDatesError] = useState("");
+  const [datesSaved, setDatesSaved] = useState(false);
+  // A new family group owned by this person, pre-filled with the
+  // auto-name "{Person}'s Family" — editable before it is created.
+  const [newFamilyName, setNewFamilyName] = useState("");
+  const [familyError, setFamilyError] = useState("");
+  const [confirmRemoveGroup, setConfirmRemoveGroup] = useState<string | null>(null);
+  const [renameGroupId, setRenameGroupId] = useState<string | null>(null);
+  const [renameGroupName, setRenameGroupName] = useState("");
   // A tree prompt, shown once when a relationship just saved would
   // bring someone onto the family tree (marriage/partnership, or a
   // parent/child link to someone already on it). It only ever asks
@@ -156,7 +183,7 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
         </TouchableOpacity>
         <Text style={styles.title}>That person isn&apos;t in your vault yet.</Text>
         <Text style={styles.body}>
-          Add them from Home first, then their quick view will show here.
+          Add them from People first, then their quick view will show here.
         </Text>
       </ScrollView>
     );
@@ -164,6 +191,9 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
 
   const { person, reminders, events, memories } = view;
   const areas = vaultStore.branchesOfPerson(personId);
+  const topAreas = areas.filter((a) => !vaultStore.isFamilyGroup(a));
+  const ownedGroups = vaultStore.groupsOwnedBy(personId);
+  const memberGroups = vaultStore.groupsOfPerson(personId);
   const relationships = vaultStore.relationshipsOf(personId);
   const centre = vaultStore.centre();
   // Everyone a relationship can point at: the centre node (you) and
@@ -186,11 +216,13 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
     try {
       // One label, several people at once: a mother of two
       // children, entered once. A duplicate for one person
-      // is skipped and the others are still saved.
+      // is skipped and the others are still saved. The note, when
+      // typed, rides on every relationship saved here.
       const { saved, skipped } = vaultStore.addRelationships(
         personId,
         otherIds,
         label,
+        noteInput,
       );
       // A relationship just saved may bring someone onto the
       // family tree — a partner, or a parent/child link to
@@ -240,7 +272,60 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
     setOtherIds([]);
     setPickedLabel("");
     setCustomLabel("");
+    setNoteInput("");
     setFormError("");
+    setVersion((v) => v + 1);
+  }
+
+  function saveDates() {
+    setDatesError("");
+    setDatesSaved(false);
+    try {
+      vaultStore.updatePerson(personId, {
+        birthDate: ukToISO(birthInput),
+        deathDate: ukToISO(deathInput),
+      });
+      setDatesSaved(true);
+      setVersion((v) => v + 1);
+    } catch (err) {
+      setDatesError(err instanceof Error ? err.message : "Could not save those dates.");
+    }
+  }
+
+  function addFamily() {
+    setFamilyError("");
+    try {
+      vaultStore.addFamilyGroup(personId, newFamilyName);
+      setNewFamilyName("");
+      setVersion((v) => v + 1);
+    } catch (err) {
+      setFamilyError(err instanceof Error ? err.message : "Could not add that family.");
+    }
+  }
+
+  function removeGroup(groupId: string) {
+    const label = vaultStore.deleteNode(groupId);
+    setConfirmRemoveGroup(null);
+    onDeleted(label);
+    setVersion((v) => v + 1);
+  }
+
+  function saveGroupRename(groupId: string) {
+    setFamilyError("");
+    try {
+      vaultStore.renameBranch(groupId, renameGroupName);
+      setRenameGroupId(null);
+      setRenameGroupName("");
+      setVersion((v) => v + 1);
+    } catch (err) {
+      setFamilyError(err instanceof Error ? err.message : "Could not rename that.");
+    }
+  }
+
+  function saveNoteEdit(relationshipId: string) {
+    vaultStore.updateRelationshipNote(relationshipId, editingNoteText);
+    setEditingNoteId(null);
+    setEditingNoteText("");
     setVersion((v) => v + 1);
   }
 
@@ -294,21 +379,75 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
       <Text style={styles.title}>
         What should I remember for {person.title}?
       </Text>
-      {areas.length > 0 ? (
+      {topAreas.length > 0 ? (
         <Text style={styles.body}>
-          In {areas.map((a) => a.title).join(", ")}
+          In {topAreas.map((a) => a.title).join(", ")}
+        </Text>
+      ) : null}
+      {memberGroups.length > 0 ? (
+        <Text style={styles.body}>
+          In {memberGroups.map((g) => g.title).join(", ")}
         </Text>
       ) : null}
       <Text style={styles.body}>{vaultStore.quickLine(personId)}</Text>
+
+      {/* Birth and death dates — shown on the family tree as
+          years ("b. 1990", "d. 2020") and used to order siblings
+          by age. Either can be left blank. */}
+      <Text style={styles.section}>Born and died</Text>
+      <Text style={styles.body}>
+        {person.birthDate
+          ? `Born ${isoToUK(person.birthDate ?? "")}`
+          : "No birth date recorded"}
+        {person.deathDate
+          ? ` · Died ${isoToUK(person.deathDate ?? "")}`
+          : ""}
+      </Text>
+      <TextInput
+        accessibilityLabel="Birth date, day month year"
+        onChangeText={(text) => {
+          setBirthInput(text);
+          setDatesSaved(false);
+        }}
+        placeholder="Born — DD/MM/YYYY (optional)"
+        placeholderTextColor="#9AA7BD"
+        style={styles.input}
+        value={birthInput}
+      />
+      <TextInput
+        accessibilityLabel="Death date, day month year"
+        onChangeText={(text) => {
+          setDeathInput(text);
+          setDatesSaved(false);
+        }}
+        placeholder="Died — DD/MM/YYYY (optional)"
+        placeholderTextColor="#9AA7BD"
+        style={styles.input}
+        value={deathInput}
+      />
+      <TouchableOpacity
+        accessibilityLabel="Save birth and death dates"
+        accessibilityRole="button"
+        onPress={saveDates}
+        style={styles.saveButton}
+      >
+        <Text style={styles.addButtonText}>Save dates</Text>
+      </TouchableOpacity>
+      {datesError !== "" ? (
+        <Text style={styles.errorText}>{datesError}</Text>
+      ) : null}
+      {datesSaved ? (
+        <Text style={styles.body}>Dates saved.</Text>
+      ) : null}
 
       {/* Areas — add this person to an area after they were created,
           or take them out of one. The area picker at creation is not
           the only way in any more. Taking them out of their last
           area leaves them with no area; they stay in the vault. */}
       <Text style={styles.section}>Areas</Text>
-      {vaultStore.branches().length === 0 ? (
+      {vaultStore.topLevelBranches().length === 0 ? (
         <Text style={styles.body}>
-          No areas yet — add one from Home first, then tap it here to
+          No areas yet — add one from People first, then tap it here to
           put {person.title} under it.
         </Text>
       ) : (
@@ -317,7 +456,7 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
             Tap an area to add or remove {person.title} from it.
           </Text>
           <View style={styles.chipRow}>
-            {vaultStore.branches().map((branch) => {
+            {vaultStore.topLevelBranches().map((branch) => {
               const on = areas.some((a) => a.id === branch.id);
               return (
                 <TouchableOpacity
@@ -345,36 +484,188 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
         </>
       )}
 
-      {/* Family tree — is this person on it, or not? A person can
-          be connected by relationships and memories without being
-          on the tree, and can join it later. Taking someone off
-          the tree never deletes them or anything of theirs — it
-          only takes them out of the pedigree view. */}
-      <Text style={styles.section}>Family tree</Text>
-      <Text style={styles.body}>
-        {vaultStore.isOnTree(personId)
-          ? `${person.title} is on the family tree, so they appear in the pedigree view.`
-          : `${person.title} is not on the family tree. They can still be connected by relationships and memories, and can join the tree later.`}
-      </Text>
+      {/* Families — the tertiary family groups (households) this
+          person owns, and the ones they belong to. A group is a
+          separate household: "Joshua's Family" is owned by Joshua,
+          and its members are his household. Create one here — the
+          name starts as "{person}'s Family" and can be edited —
+          or join or leave a group by tapping it. Deleting a group
+          mirrors deleting an area: its members keep their other
+          groups, and nobody is deleted with it. Deleting the owner
+          does not delete the group either — it becomes a top-level
+          area instead. */}
+      <Text style={styles.section}>Families</Text>
+      {ownedGroups.length === 0 ? (
+        <Text style={styles.body}>
+          {person.title} does not own a family group yet.
+        </Text>
+      ) : (
+        ownedGroups.map((group) => {
+          const count = vaultStore.peopleInBranch(group.id).length;
+          const renaming = renameGroupId === group.id;
+          const confirming = confirmRemoveGroup === group.id;
+          return (
+            <View key={group.id} style={styles.itemRow}>
+              <Text style={styles.itemTitle}>{group.title}</Text>
+              <Text style={styles.itemDetail}>
+                {count} {count === 1 ? "person" : "people"} in this family
+                {count === 0 ? " — no people yet" : ""}
+              </Text>
+              {renaming ? (
+                <>
+                  <TextInput
+                    accessibilityLabel={`New name for ${group.title}`}
+                    onChangeText={setRenameGroupName}
+                    placeholder="New name"
+                    placeholderTextColor="#9AA7BD"
+                    style={styles.input}
+                    value={renameGroupName}
+                  />
+                  <TouchableOpacity
+                    accessibilityLabel={`Save the new name for ${group.title}`}
+                    accessibilityRole="button"
+                    onPress={() => saveGroupRename(group.id)}
+                    style={styles.saveButton}
+                  >
+                    <Text style={styles.addButtonText}>Save name</Text>
+                  </TouchableOpacity>
+                </>
+              ) : (
+                <TouchableOpacity
+                  accessibilityLabel={`Rename ${group.title}`}
+                  accessibilityRole="button"
+                  onPress={() => {
+                    setRenameGroupId(group.id);
+                    setRenameGroupName(group.title);
+                  }}
+                  style={styles.editButton}
+                >
+                  <Text style={styles.editText}>Rename</Text>
+                </TouchableOpacity>
+              )}
+              {confirming ? (
+                <>
+                  <Text style={styles.body}>
+                    Removing this group does not remove the people in
+                    it — they just lose this group.
+                  </Text>
+                  <TouchableOpacity
+                    accessibilityLabel={`Remove the family group ${group.title}`}
+                    accessibilityRole="button"
+                    onPress={() => removeGroup(group.id)}
+                    style={styles.removeButton}
+                  >
+                    <Text style={styles.removeText}>
+                      Remove {group.title}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    accessibilityLabel="Keep this group"
+                    accessibilityRole="button"
+                    onPress={() => setConfirmRemoveGroup(null)}
+                    style={styles.editButton}
+                  >
+                    <Text style={styles.editText}>Keep it</Text>
+                  </TouchableOpacity>
+                </>
+              ) : (
+                <TouchableOpacity
+                  accessibilityLabel={`Remove the family group ${group.title}`}
+                  accessibilityRole="button"
+                  onPress={() => setConfirmRemoveGroup(group.id)}
+                  style={styles.removeButton}
+                >
+                  <Text style={styles.removeText}>Remove…</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          );
+        })
+      )}
+      {vaultStore.familyGroups().length > 0 ? (
+        <>
+          <Text style={styles.body}>
+            Tap a family group to add or remove {person.title} from it.
+          </Text>
+          <View style={styles.chipRow}>
+            {vaultStore.familyGroups().map((group) => {
+              const on = memberGroups.some((g) => g.id === group.id);
+              return (
+                <TouchableOpacity
+                  key={group.id}
+                  accessibilityLabel={
+                    on
+                      ? `Remove ${person.title} from ${group.title}`
+                      : `Add ${person.title} to ${group.title}`
+                  }
+                  accessibilityRole="button"
+                  onPress={() => togglePersonArea(group.id)}
+                  style={[styles.chip, on ? styles.chipOn : undefined]}
+                >
+                  <Text style={styles.chipText}>
+                    {on ? "✓ " : ""}
+                    {group.title}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </>
+      ) : null}
+      <TextInput
+        accessibilityLabel="Name of a new family group for this person"
+        onChangeText={setNewFamilyName}
+        placeholder={familyGroupName(person.title)}
+        placeholderTextColor="#9AA7BD"
+        style={styles.input}
+        value={newFamilyName}
+      />
       <TouchableOpacity
-        accessibilityLabel={
-          vaultStore.isOnTree(personId)
-            ? `Take ${person.title} off the family tree`
-            : `Put ${person.title} on the family tree`
-        }
+        accessibilityLabel={`Create a new family group for ${person.title}`}
         accessibilityRole="button"
-        onPress={() => {
-          vaultStore.setOnTree(personId, !vaultStore.isOnTree(personId));
-          setVersion((v) => v + 1);
-        }}
+        onPress={addFamily}
         style={styles.saveButton}
       >
-        <Text style={styles.addButtonText}>
-          {vaultStore.isOnTree(personId)
-            ? "Take off the family tree"
-            : "Put on the family tree"}
-        </Text>
+        <Text style={styles.addButtonText}>+ New family</Text>
       </TouchableOpacity>
+      <Text style={styles.body}>
+        The name starts as {familyGroupName(person.title)} — type a
+        different one above first if you want it called something else.
+      </Text>
+      {familyError !== "" ? (
+        <Text style={styles.errorText}>{familyError}</Text>
+      ) : null}
+
+      {/* Family tree — one row: is this person on it, or not? A
+          person can be connected by relationships and memories
+          without being on the tree, and can join it later. Taking
+          someone off the tree never deletes them or anything of
+          theirs — it only takes them out of the pedigree view. */}
+      <View style={styles.treeRow}>
+        <Text style={styles.treeStatus}>
+          Family tree —{" "}
+          {vaultStore.isOnTree(personId)
+            ? `${person.title} is on the tree`
+            : `${person.title} is not on the tree`}
+        </Text>
+        <TouchableOpacity
+          accessibilityLabel={
+            vaultStore.isOnTree(personId)
+              ? `Take ${person.title} off the family tree`
+              : `Put ${person.title} on the family tree`
+          }
+          accessibilityRole="button"
+          onPress={() => {
+            vaultStore.setOnTree(personId, !vaultStore.isOnTree(personId));
+            setVersion((v) => v + 1);
+          }}
+          style={styles.treeToggle}
+        >
+          <Text style={styles.addButtonText}>
+            {vaultStore.isOnTree(personId) ? "Take off" : "Put on"}
+          </Text>
+        </TouchableOpacity>
+      </View>
       {treePrompt ? (
         <View style={styles.itemRow}>
           <Text style={styles.itemTitle}>{treePrompt.question}</Text>
@@ -436,9 +727,55 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
       ) : (
         relationships.map(({ relationship }, i) => {
           const phrase = vaultStore.relationshipPhrases(personId)[i];
+          const editing = editingNoteId === relationship.id;
           return (
             <View key={relationship.id} style={styles.itemRow}>
               <Text style={styles.itemTitle}>{phrase}</Text>
+              {editing ? (
+                <>
+                  <TextInput
+                    accessibilityLabel="Edit the note on this relationship"
+                    placeholder="A note about this relationship"
+                    placeholderTextColor="#9AA7BD"
+                    value={editingNoteText}
+                    onChangeText={setEditingNoteText}
+                    style={styles.input}
+                  />
+                  <TouchableOpacity
+                    accessibilityLabel="Save the note on this relationship"
+                    accessibilityRole="button"
+                    onPress={() => saveNoteEdit(relationship.id)}
+                    style={styles.saveButton}
+                  >
+                    <Text style={styles.addButtonText}>Save note</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    accessibilityLabel="Cancel editing the note"
+                    accessibilityRole="button"
+                    onPress={() => {
+                      setEditingNoteId(null);
+                      setEditingNoteText("");
+                    }}
+                    style={styles.editButton}
+                  >
+                    <Text style={styles.editText}>Cancel</Text>
+                  </TouchableOpacity>
+                </>
+              ) : (
+                <TouchableOpacity
+                  accessibilityLabel={`Edit the note on: ${phrase}`}
+                  accessibilityRole="button"
+                  onPress={() => {
+                    setEditingNoteId(relationship.id);
+                    setEditingNoteText(relationship.note ?? "");
+                  }}
+                  style={styles.editButton}
+                >
+                  <Text style={styles.editText}>
+                    {relationship.note ? "Edit note" : "Add note"}
+                  </Text>
+                </TouchableOpacity>
+              )}
               <TouchableOpacity
                 accessibilityLabel={`Remove relationship: ${phrase}`}
                 accessibilityRole="button"
@@ -456,33 +793,22 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
           <Text style={styles.body}>
             {person.title} is the ___ of ___
           </Text>
-          <View style={styles.chipRow}>
-            {RELATIONSHIP_SUGGESTIONS.map((suggestion) => {
-              const on = pickedLabel === suggestion && customLabel.trim() === "";
-              return (
-                <TouchableOpacity
-                  key={suggestion}
-                  accessibilityLabel={
-                    on
-                      ? `${suggestion}, selected`
-                      : `Relationship label ${suggestion}`
-                  }
-                  accessibilityRole="button"
-                  onPress={() => {
-                    setPickedLabel(on ? "" : suggestion);
-                    setCustomLabel("");
-                    setFormError("");
-                  }}
-                  style={[styles.chip, on ? styles.chipOn : undefined]}
-                >
-                  <Text style={styles.chipText}>
-                    {on ? "✓ " : ""}
-                    {suggestion}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
+          <Text style={styles.label}>How are they related?</Text>
+          <SelectDropdown
+            placeholder="Pick a label…"
+            label="Pick how they are related"
+            value={pickedLabel}
+            onSelect={(value) => {
+              setPickedLabel(value);
+              setCustomLabel("");
+              setFormError("");
+            }}
+            searchable
+            options={RELATIONSHIP_SUGGESTIONS.map((s) => ({
+              value: s,
+              label: s,
+            }))}
+          />
           <TextInput
             accessibilityLabel="Or type your own relationship label"
             placeholder="Or type your own, e.g. Godmother"
@@ -496,45 +822,38 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
             style={styles.input}
           />
           <Text style={styles.body}>Of who? (tap more than one)</Text>
-          <View style={styles.chipRow}>
-            {others.length === 0 ? (
-              <Text style={styles.body}>
-                Nobody else in the vault yet — add another person from
-                Home first.
-              </Text>
-            ) : (
-              others.map((other) => {
-                const on = otherIds.includes(other.id);
-                const label =
-                  centre && other.id === centre.id
-                    ? `${other.title} (you)`
-                    : other.title;
-                return (
-                  <TouchableOpacity
-                    key={other.id}
-                    accessibilityLabel={
-                      on ? `${label}, selected` : `Relate to ${label}`
-                    }
-                    accessibilityRole="button"
-                    onPress={() => {
-                      setOtherIds((prev) =>
-                        on
-                          ? prev.filter((id) => id !== other.id)
-                          : [...prev, other.id],
-                      );
-                      setFormError("");
-                    }}
-                    style={[styles.chip, on ? styles.chipOn : undefined]}
-                  >
-                    <Text style={styles.chipText}>
-                      {on ? "✓ " : ""}
-                      {label}
-                    </Text>
-                  </TouchableOpacity>
+          {others.length === 0 ? (
+            <Text style={styles.body}>
+              Nobody else in the vault yet — add another person from
+              People first.
+            </Text>
+          ) : (
+            <PersonPicker
+              people={others}
+              selectedIds={otherIds}
+              multi
+              onToggle={(id) => {
+                setOtherIds((prev) =>
+                  prev.includes(id)
+                    ? prev.filter((x) => x !== id)
+                    : [...prev, id],
                 );
-              })
-            )}
-          </View>
+                setFormError("");
+              }}
+              centre={centre}
+              label="Pick who they are related to"
+              placeholder="Pick who they are related to…"
+            />
+          )}
+          <Text style={styles.label}>Note (optional)</Text>
+          <TextInput
+            accessibilityLabel="Note about this relationship"
+            placeholder="A note about this relationship — shown here and in the family tree"
+            placeholderTextColor="#9AA7BD"
+            value={noteInput}
+            onChangeText={setNoteInput}
+            style={styles.input}
+          />
           {formError !== "" ? (
             <Text style={styles.errorText}>{formError}</Text>
           ) : null}
@@ -549,6 +868,10 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
         </View>
       ) : null}
 
+      <Accordion
+        title={`Things to remember (${reminders.length})`}
+        hasSomething={reminders.length > 0}
+      >
       <Section
         title="Things to remember"
         items={reminders}
@@ -569,7 +892,12 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
           ),
         })}
       />
+      </Accordion>
 
+      <Accordion
+        title={`Upcoming events (${events.length})`}
+        hasSomething={events.length > 0}
+      >
       <Section
         title="Upcoming events"
         items={events}
@@ -582,7 +910,12 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
           detail: itemDetail(item, item.date !== "" ? isoToUK(item.date) : "No date yet"),
         })}
       />
+      </Accordion>
 
+      <Accordion
+        title={`Recent memories together (${memories.length})`}
+        hasSomething={memories.length > 0}
+      >
       <Section
         title="Recent memories together"
         items={memories}
@@ -602,6 +935,7 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
           />
         )}
       />
+      </Accordion>
 
       <Text style={styles.section}>Remove this person</Text>
       {!confirmRemovePerson ? (
@@ -706,6 +1040,7 @@ const styles = StyleSheet.create({
     padding: 12,
   },
   itemTitle: { color: "#FFFFFF", fontSize: 16, fontWeight: "600" },
+  label: { color: "#FFFFFF", fontSize: 14, fontWeight: "600", marginTop: 8 },
   removeButton: { minHeight: 44, justifyContent: "center", marginTop: 4 },
   removeText: { color: "#E8836B", fontSize: 14 },
   root: { flex: 1 },
@@ -727,4 +1062,18 @@ const styles = StyleSheet.create({
     marginTop: 20,
   },
   title: { color: "#FFFFFF", fontSize: 22, fontWeight: "700" },
+  treeRow: {
+    alignItems: "center",
+    flexDirection: "row",
+    justifyContent: "space-between",
+    marginTop: 20,
+  },
+  treeStatus: { color: "#FFFFFF", fontSize: 14, fontWeight: "600", flex: 1 },
+  treeToggle: {
+    backgroundColor: "#2A4A7F",
+    borderRadius: 12,
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 12,
+  },
 });

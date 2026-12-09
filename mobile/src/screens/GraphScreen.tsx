@@ -10,6 +10,8 @@ import {
 } from "react-native";
 import { vaultStore } from "../lib/store";
 import { isoToUK } from "../lib/dates";
+import { PersonPicker } from "../components/PersonPicker";
+import { SelectDropdown } from "../components/SelectDropdown";
 import {
   AREA_SUGGESTIONS,
   EMPTY_FILTERS,
@@ -72,15 +74,19 @@ const KIND_FILTERS: NodeKind[] = [
 interface Props {
   onOpenPerson: (personId: string) => void;
   onOpenHome: () => void;
+  /** Filters to start with — e.g. one family group, when opened from the People tab. */
+  initialFilters?: GraphFilters;
 }
 
-export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
+export function GraphScreen({ onOpenPerson, onOpenHome, initialFilters }: Props) {
   const { width } = useWindowDimensions();
   const [scale, setScale] = useState(1);
   const [translate, setTranslate] = useState({ x: 0, y: 0 });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const [filters, setFilters] = useState<GraphFilters>(EMPTY_FILTERS);
+  const [filters, setFilters] = useState<GraphFilters>(
+    initialFilters ?? EMPTY_FILTERS,
+  );
   const [labelsFull, setLabelsFull] = useState(false);
 
   // Gesture state, kept in a ref so the pan responder always sees
@@ -151,7 +157,8 @@ export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
   const centre = vaultStore.centre();
   const allNodes = vaultStore.allNodes();
   const allEdges = vaultStore.allEdges();
-  const branches = vaultStore.branches();
+  const branches = vaultStore.topLevelBranches();
+  const groups = vaultStore.familyGroups();
   const people = vaultStore.people();
   const filtered = applyFilters(allNodes, allEdges, filters);
   const placed = layoutGraph(
@@ -198,6 +205,7 @@ export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
   const selected = selectedId ? vaultStore.node(selectedId) : undefined;
   const activeCount =
     filters.areas.length +
+    filters.groups.length +
     filters.persons.length +
     filters.kinds.length +
     (filters.justForMe ? 1 : 0);
@@ -235,14 +243,17 @@ export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
   function nodeDetail(node: VaultNode): string {
     if (node.kind === "centre") {
       const areaCount = branches.length;
+      const groupCount = groups.length;
       const justForMe = vaultStore.centreItems().length;
       const rels = vaultStore.relationshipPhrases(node.id);
-      const base = `${areaCount} ${areaCount === 1 ? "area" : "areas"} · ${people.length} ${people.length === 1 ? "person" : "people"} · ${justForMe} just for me`;
+      const base = `${areaCount} ${areaCount === 1 ? "area" : "areas"} · ${people.length} ${people.length === 1 ? "person" : "people"} · ${justForMe} just for me${groupCount > 0 ? ` · ${groupCount} ${groupCount === 1 ? "family group" : "family groups"}` : ""}`;
       return rels.length > 0 ? `${base} · ${rels.join("; ")}` : base;
     }
     if (node.kind === "branch") {
       const count = vaultStore.peopleInBranch(node.id).length;
-      return `${count} ${count === 1 ? "person" : "people"} in this area`;
+      const isGroup = vaultStore.isFamilyGroup(node);
+      const owner = isGroup ? vaultStore.node(node.parentId ?? "") : undefined;
+      return `${count} ${count === 1 ? "person" : "people"} in this ${isGroup ? "family group" : "area"}${owner ? ` · owned by ${owner.title}` : ""}`;
     }
     if (node.kind === "person") {
       const areas = vaultStore.branchesOfPerson(node.id);
@@ -298,7 +309,7 @@ export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
         <Text style={styles.title}>Graph</Text>
         <Text style={styles.body}>
           Your vault is empty, so there is no graph to explore yet. Set
-          yourself up as the centre node from Home first, then add areas
+          yourself up as the centre node from Today first, then add areas
           and people — they will appear here.
         </Text>
         <TouchableOpacity
@@ -320,6 +331,9 @@ export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
         <Text style={styles.body}>
           {filtered.nodes.length} {filtered.nodes.length === 1 ? "node" : "nodes"}
           {filtersActive(filters) ? ` · ${activeCount} filter${activeCount === 1 ? "" : "s"} on` : ""}
+        </Text>
+        <Text style={styles.legend}>
+          Amber line = relationship · Labels show from 1.6× zoom · Tap a person to open their quick view
         </Text>
       </View>
 
@@ -358,95 +372,80 @@ export function GraphScreen({ onOpenPerson, onOpenHome }: Props) {
           <Text style={styles.filterHeading}>Area</Text>
           {branches.length === 0 ? (
             <Text style={styles.body}>
-              No areas yet — add one from Home, e.g. {AREA_SUGGESTIONS.slice(0, 2).join(" or ")}.
+              No areas yet — add one from People, e.g. {AREA_SUGGESTIONS.slice(0, 2).join(" or ")}.
             </Text>
           ) : (
-            <View style={styles.chipRow}>
-              {branches.map((branch) => {
-                const on = filters.areas.includes(branch.id);
-                return (
-                  <TouchableOpacity
-                    key={branch.id}
-                    accessibilityLabel={
-                      on ? `${branch.title}, filter on` : `Filter by ${branch.title}`
-                    }
-                    accessibilityRole="button"
-                    onPress={() =>
-                      setFilters((f) => ({
-                        ...f,
-                        areas: toggle(f.areas, branch.id),
-                      }))
-                    }
-                    style={[styles.chip, on ? styles.chipOn : undefined]}
-                  >
-                    <Text style={styles.chipText}>
-                      {on ? "✓ " : ""}
-                      {branch.title}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
+            <SelectDropdown
+              placeholder="All areas"
+              label="Filter by area"
+              value=""
+              onSelect={() => {}}
+              searchable
+              multi
+              values={filters.areas}
+              onToggle={(id) =>
+                setFilters((f) => ({ ...f, areas: toggle(f.areas, id) }))
+              }
+              options={branches.map((b) => ({ value: b.id, label: b.title }))}
+            />
+          )}
+
+          <Text style={styles.filterHeading}>Family group</Text>
+          {groups.length === 0 ? (
+            <Text style={styles.body}>
+              No family groups yet — create one from a person&apos;s quick view, under Families.
+            </Text>
+          ) : (
+            <SelectDropdown
+              placeholder="All family groups"
+              label="Filter by family group"
+              value=""
+              onSelect={() => {}}
+              searchable
+              multi
+              values={filters.groups}
+              onToggle={(id) =>
+                setFilters((f) => ({ ...f, groups: toggle(f.groups, id) }))
+              }
+              options={groups.map((g) => ({ value: g.id, label: g.title }))}
+            />
           )}
 
           <Text style={styles.filterHeading}>Person</Text>
           {people.length === 0 ? (
             <Text style={styles.body}>No people yet.</Text>
           ) : (
-            <View style={styles.chipRow}>
-              {people.map((person) => {
-                const on = filters.persons.includes(person.id);
-                return (
-                  <TouchableOpacity
-                    key={person.id}
-                    accessibilityLabel={
-                      on ? `${person.title}, filter on` : `Filter by ${person.title}`
-                    }
-                    accessibilityRole="button"
-                    onPress={() =>
-                      setFilters((f) => ({
-                        ...f,
-                        persons: toggle(f.persons, person.id),
-                      }))
-                    }
-                    style={[styles.chip, on ? styles.chipOn : undefined]}
-                  >
-                    <Text style={styles.chipText}>
-                      {on ? "✓ " : ""}
-                      {person.title}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
+            <PersonPicker
+              people={people}
+              selectedIds={filters.persons}
+              multi
+              onToggle={(id) =>
+                setFilters((f) => ({ ...f, persons: toggle(f.persons, id) }))
+              }
+              label="Filter by person"
+              placeholder="All people"
+            />
           )}
 
-          <Text style={styles.filterHeading}>Kind</Text>          <View style={styles.chipRow}>
-            {KIND_FILTERS.map((kind) => {
-              const on = filters.kinds.includes(kind);
-              return (
-                <TouchableOpacity
-                  key={kind}
-                  accessibilityLabel={
-                    on ? `${KIND_LABELS[kind]}, filter on` : `Filter by ${KIND_LABELS[kind]}`
-                  }
-                  accessibilityRole="button"
-                  onPress={() =>
-                    setFilters((f) => ({
-                      ...f,
-                      kinds: toggle(f.kinds, kind),
-                    }))
-                  }
-                  style={[styles.chip, on ? styles.chipOn : undefined]}
-                >
-                  <Text style={styles.chipText}>
-                    {on ? "✓ " : ""}
-                    {KIND_LABELS[kind]}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
+          <Text style={styles.filterHeading}>Kind</Text>
+          <SelectDropdown
+            placeholder="All kinds"
+            label="Filter by kind"
+            value=""
+            onSelect={() => {}}
+            multi
+            values={filters.kinds}
+            onToggle={(kind) =>
+              setFilters((f) => ({
+                ...f,
+                kinds: toggle(f.kinds, kind as NodeKind),
+              }))
+            }
+            options={KIND_FILTERS.map((kind) => ({
+              value: kind,
+              label: KIND_LABELS[kind],
+            }))}
+          />
 
           <Text style={styles.filterHeading}>Mine</Text>
           <View style={styles.chipRow}>
@@ -787,6 +786,7 @@ const styles = StyleSheet.create({
   filterPanelContent: { paddingHorizontal: 16, paddingBottom: 16 },
   header: { paddingHorizontal: 16, paddingTop: 8 },
   hint: { padding: 16, paddingTop: 8 },
+  legend: { color: "#9AA7BD", fontSize: 12, marginTop: 4 },
   node: {
     alignItems: "center",
     borderColor: "#FFFFFF",

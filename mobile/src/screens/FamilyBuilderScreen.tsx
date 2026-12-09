@@ -13,6 +13,8 @@ import {
   builderRelationship,
   type FamilySlot,
 } from "../lib/family";
+import { ukToISO } from "../lib/dates";
+import { PersonPicker } from "../components/PersonPicker";
 
 /**
  * Add family — the family-tree builder.
@@ -57,7 +59,14 @@ export function FamilyBuilderScreen({ focalId: initialFocalId, onDone, onOpenPer
   );
   const [pickedLabels, setPickedLabels] = useState<Record<string, string>>({});
   const [names, setNames] = useState<Record<string, string>>({});
+  // Optional birth and death dates for a person typed into a slot,
+  // DD/MM/YYYY as typed — applied to the new person after creation.
+  const [birthDates, setBirthDates] = useState<Record<string, string>>({});
+  const [deathDates, setDeathDates] = useState<Record<string, string>>({});
   const [slotErrors, setSlotErrors] = useState<Record<string, string>>({});
+  // One slot open at a time — Partner first, so the first slot is
+  // visible without scrolling.
+  const [openSlot, setOpenSlot] = useState<string>(FAMILY_SLOTS[0]?.id ?? "");
   const [sessionAreaIds, setSessionAreaIds] = useState<string[]>(() => {
     if (!centre) return [];
     return vaultStore.branchesOfPerson(centre.id).map((a) => a.id);
@@ -101,8 +110,29 @@ export function FamilyBuilderScreen({ focalId: initialFocalId, onDone, onOpenPer
       return;
     }
     const label = labelFor(slot);
+    // Validate the dates before creating anyone — a bad date
+    // refuses the whole add, so a person is never created with
+    // dates the vault cannot store.
+    let birthIso = "";
+    let deathIso = "";
+    try {
+      birthIso = ukToISO((birthDates[slot.id] ?? "").trim());
+      deathIso = ukToISO((deathDates[slot.id] ?? "").trim());
+    } catch (e) {
+      setSlotError(
+        slot.id,
+        e instanceof Error ? e.message : "Those dates are not valid.",
+      );
+      return;
+    }
     try {
       const personId = vaultStore.addPerson(name, sessionAreaIds);
+      if (birthIso !== "" || deathIso !== "") {
+        vaultStore.updatePerson(personId, {
+          birthDate: birthIso,
+          deathDate: deathIso,
+        });
+      }
       const rel = builderRelationship(focal.id, personId, label);
       const relId = vaultStore.addRelationship(rel.fromId, rel.toId, rel.label);
       vaultStore.setOnTree(personId, true);
@@ -111,6 +141,8 @@ export function FamilyBuilderScreen({ focalId: initialFocalId, onDone, onOpenPer
         { personId, name, label, relationshipIds: [relId], isNew: true },
       ]);
       setNames((prev) => ({ ...prev, [slot.id]: "" }));
+      setBirthDates((prev) => ({ ...prev, [slot.id]: "" }));
+      setDeathDates((prev) => ({ ...prev, [slot.id]: "" }));
       setSlotError(slot.id, "");
     } catch (e) {
       setSlotError(
@@ -165,6 +197,8 @@ export function FamilyBuilderScreen({ focalId: initialFocalId, onDone, onOpenPer
     setFocalId(nextId);
     setSession([]);
     setNames({});
+    setBirthDates({});
+    setDeathDates({});
     setSlotErrors({});
     setSessionAreaIds(vaultStore.branchesOfPerson(nextId).map((a) => a.id));
   }
@@ -182,7 +216,7 @@ export function FamilyBuilderScreen({ focalId: initialFocalId, onDone, onOpenPer
       <ScrollView style={styles.root} contentContainerStyle={styles.content}>
         <Text style={styles.title}>Add family</Text>
         <Text style={styles.body}>
-          Set yourself up as the centre node from Home first — the
+          Set yourself up as the centre node from Today first — the
           family tree grows out from you.
         </Text>
         <TouchableOpacity
@@ -212,48 +246,37 @@ export function FamilyBuilderScreen({ focalId: initialFocalId, onDone, onOpenPer
         The family is built out from this person. It starts with you
         as the centre node, but you can build around anyone.
       </Text>
-      <View style={styles.chipRow}>
-        {[centre, ...people.filter((p) => p.id !== centre.id)].map((person) => {
-          const on = person.id === focalId;
-          const label =
-            person.id === centre.id ? `${person.title} (you)` : person.title;
-          return (
-            <TouchableOpacity
-              key={person.id}
-              accessibilityLabel={
-                on ? `${label}, building around them` : `Build family around ${label}`
-              }
-              accessibilityRole="button"
-              onPress={() => changeFocal(person.id)}
-              style={[styles.chip, on ? styles.chipOn : undefined]}
-            >
-              <Text style={styles.chipText}>
-                {on ? "✓ " : ""}
-                {label}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
+      <PersonPicker
+        people={people}
+        selectedIds={[focalId]}
+        multi={false}
+        onToggle={(id) => changeFocal(id)}
+        centre={centre}
+        label="Pick who to build the family around"
+        placeholder="Pick who to build the family around…"
+      />
 
       {branches.length > 0 ? (
         <>
-          <Text style={styles.section}>Into which areas?</Text>
+          <Text style={styles.section}>Into which areas and family groups?</Text>
           <Text style={styles.body}>
-            People you add here go into these areas — starting with
-            {focal.title}&apos;s own areas. Tap to change them for this
-            session.
+            People you add here go into these areas and family groups
+            — starting with {focal.title}&apos;s own. Tap to change
+            them for this session.
           </Text>
           <View style={styles.chipRow}>
             {branches.map((branch) => {
               const on = sessionAreaIds.includes(branch.id);
+              const label = vaultStore.isFamilyGroup(branch)
+                ? `${branch.title} (family)`
+                : branch.title;
               return (
                 <TouchableOpacity
                   key={branch.id}
                   accessibilityLabel={
                     on
-                      ? `${branch.title}, selected for this session`
-                      : `Add new family to ${branch.title}`
+                      ? `${label}, selected for this session`
+                      : `Add new family to ${label}`
                   }
                   accessibilityRole="button"
                   onPress={() => toggleSessionArea(branch.id)}
@@ -261,7 +284,7 @@ export function FamilyBuilderScreen({ focalId: initialFocalId, onDone, onOpenPer
                 >
                   <Text style={styles.chipText}>
                     {on ? "✓ " : ""}
-                    {branch.title}
+                    {label}
                   </Text>
                 </TouchableOpacity>
               );
@@ -273,9 +296,31 @@ export function FamilyBuilderScreen({ focalId: initialFocalId, onDone, onOpenPer
       {FAMILY_SLOTS.map((slot) => {
         const name = names[slot.id] ?? "";
         const warning = sameNameWarning(name);
+        const isOpen = openSlot === slot.id;
+        const addedHere = session.filter((s) =>
+          slot.labels.includes(s.label),
+        ).length;
         return (
-          <View key={slot.id}>
-            <Text style={styles.section}>{slot.title}</Text>
+          <View key={slot.id} style={styles.slotBox}>
+            <TouchableOpacity
+              accessibilityLabel={
+                isOpen
+                  ? `Close the ${slot.title} section`
+                  : `Open the ${slot.title} section`
+              }
+              accessibilityRole="button"
+              onPress={() => setOpenSlot(isOpen ? "" : slot.id)}
+              style={styles.slotHeader}
+            >
+              <Text style={styles.slotTitle}>
+                {isOpen ? "▾" : "▸"} {slot.title}
+                {addedHere > 0
+                  ? ` (${addedHere} added)`
+                  : ""}
+              </Text>
+            </TouchableOpacity>
+            {isOpen ? (
+              <View style={styles.slotBody}>
             <Text style={styles.body}>
               {slot.labels.length > 1
                 ? `Pick how they relate to ${focal.title}, then type their name.`
@@ -317,6 +362,26 @@ export function FamilyBuilderScreen({ focalId: initialFocalId, onDone, onOpenPer
             {warning !== "" ? (
               <Text style={styles.warning}>{warning}</Text>
             ) : null}
+            <TextInput
+              accessibilityLabel={`Birth date of this ${slot.title.toLowerCase()}, day month year, optional`}
+              onChangeText={(text) =>
+                setBirthDates((prev) => ({ ...prev, [slot.id]: text }))
+              }
+              placeholder="Born — DD/MM/YYYY (optional)"
+              placeholderTextColor="#9AA7BD"
+              style={styles.input}
+              value={birthDates[slot.id] ?? ""}
+            />
+            <TextInput
+              accessibilityLabel={`Death date of this ${slot.title.toLowerCase()}, day month year, optional`}
+              onChangeText={(text) =>
+                setDeathDates((prev) => ({ ...prev, [slot.id]: text }))
+              }
+              placeholder="Died — DD/MM/YYYY (optional)"
+              placeholderTextColor="#9AA7BD"
+              style={styles.input}
+              value={deathDates[slot.id] ?? ""}
+            />
             <TouchableOpacity
               accessibilityLabel={`Add this ${slot.title.toLowerCase()} to the family`}
               accessibilityRole="button"
@@ -332,23 +397,21 @@ export function FamilyBuilderScreen({ focalId: initialFocalId, onDone, onOpenPer
                 <Text style={styles.body}>
                   Or link someone already in the vault:
                 </Text>
-                <View style={styles.chipRow}>
-                  {others.map((other) => (
-                    <TouchableOpacity
-                      key={other.id}
-                      accessibilityLabel={`Link ${other.title} as ${labelFor(slot)} of ${focal.title}`}
-                      accessibilityRole="button"
-                      onPress={() => linkExisting(slot, other.id)}
-                      style={styles.chip}
-                    >
-                      <Text style={styles.chipText}>{other.title}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
+                <PersonPicker
+                  people={others}
+                  selectedIds={[]}
+                  multi={false}
+                  onToggle={(id) => linkExisting(slot, id)}
+                  centre={centre}
+                  label={`Pick someone already in the vault to link as ${labelFor(slot)} of ${focal.title}`}
+                  placeholder="Pick someone already in the vault…"
+                />
               </>
             ) : null}
             {slotErrors[slot.id] ? (
               <Text style={styles.errorText}>{slotErrors[slot.id]}</Text>
+            ) : null}
+              </View>
             ) : null}
           </View>
         );
@@ -451,6 +514,16 @@ const styles = StyleSheet.create({
   removeText: { color: "#E8836B", fontSize: 14 },
   root: { flex: 1 },
   section: { color: "#FFFFFF", fontSize: 14, fontWeight: "600", marginTop: 20 },
+  slotBody: { padding: 4 },
+  slotBox: {
+    borderColor: "#2A4A7F",
+    borderRadius: 12,
+    borderWidth: 1,
+    marginTop: 12,
+    padding: 8,
+  },
+  slotHeader: { minHeight: 44, justifyContent: "center" },
+  slotTitle: { color: "#FFFFFF", fontSize: 16, fontWeight: "600" },
   title: { color: "#FFFFFF", fontSize: 22, fontWeight: "700" },
   warning: { color: "#D9A441", fontSize: 14, marginTop: 8 },
 });

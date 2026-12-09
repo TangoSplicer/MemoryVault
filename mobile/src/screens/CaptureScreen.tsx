@@ -9,6 +9,7 @@ import {
 } from "react-native";
 import { vaultStore } from "../lib/store";
 import { ukToISO } from "../lib/dates";
+import { PersonPicker } from "../components/PersonPicker";
 import type { CaptureKind } from "../lib/types";
 
 /**
@@ -35,7 +36,7 @@ import type { CaptureKind } from "../lib/types";
  * single-owner — either Just for me, or one person.
  *
  * When opened from a person's quick view it is pre-targeted at that
- * person and kind. From Home ("+") the user picks the kind and who
+ * person and kind. From Today ("+") the user picks the kind and who
  * it is for. If the vault has no people yet, it says so — but Just
  * for me still works, so something can be saved anyway.
  *
@@ -87,6 +88,7 @@ export function CaptureScreen({ personId, kind, forCentre, onDone }: Props) {
   const [error, setError] = useState("");
 
   const people = vaultStore.people();
+  const centre = vaultStore.centre();
   const selectedPeople = selectedPersonIds
     .map((id) => vaultStore.node(id))
     .filter((n): n is NonNullable<typeof n> => n !== undefined);
@@ -253,7 +255,7 @@ export function CaptureScreen({ personId, kind, forCentre, onDone }: Props) {
       {people.length === 0 ? (
         <Text style={styles.body}>
           Your vault has no people yet. You can still save this just for
-          you, or add a person from Home first.
+          you, or add a person from People first.
         </Text>
       ) : null}
       <Text style={styles.label}>
@@ -276,49 +278,32 @@ export function CaptureScreen({ personId, kind, forCentre, onDone }: Props) {
           to include them too.
         </Text>
       ) : null}
-      <View style={styles.kindRow}>
-        <TouchableOpacity
-          accessibilityLabel={
-            centreSelected
-              ? "Just for me, selected"
-              : "Save just for me, on the centre node"
-          }
-          accessibilityRole="button"
-          onPress={toggleCentre}
-          style={[
-            styles.kindButton,
-            centreSelected ? styles.kindButtonActive : undefined,
-          ]}
-        >
-          <Text style={styles.kindText}>
-            {centreSelected ? "✓ " : ""}Just for me
-          </Text>
-        </TouchableOpacity>
-        {people.map((person) => {
-          const selected = selectedPersonIds.includes(person.id);
-          return (
-            <TouchableOpacity
-              key={person.id}
-              accessibilityLabel={
-                selected
-                  ? `${person.title}, selected`
-                  : `Save for ${person.title}`
-              }
-              accessibilityRole="button"
-              onPress={() => togglePerson(person.id)}
-              style={[
-                styles.kindButton,
-                selected ? styles.kindButtonActive : undefined,
-              ]}
-            >
-              <Text style={styles.kindText}>
-                {selected && isMultiPerson(captureKind) ? "✓ " : ""}
-                {person.title}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
+      <TouchableOpacity
+        accessibilityLabel={
+          centreSelected
+            ? "Just for me, selected"
+            : "Save just for me, on the centre node"
+        }
+        accessibilityRole="button"
+        onPress={toggleCentre}
+        style={[
+          styles.kindButton,
+          centreSelected ? styles.kindButtonActive : undefined,
+        ]}
+      >
+        <Text style={styles.kindText}>
+          {centreSelected ? "✓ " : ""}Just for me
+        </Text>
+      </TouchableOpacity>
+      <PersonPicker
+        people={people}
+        selectedIds={selectedPersonIds}
+        multi={isMultiPerson(captureKind)}
+        onToggle={togglePerson}
+        centre={centre}
+        label="Pick who this is for"
+        placeholder="Pick who this is for…"
+      />
       {captureKind === "reminder" && (centreSelected || selectedPersonIds.length > 0) ? (
         <Text style={styles.body}>
           A thing to remember has one owner —{" "}
