@@ -25,5 +25,5 @@
     "test": "node --test test/*.test.mjs",
     "web": "expo start --web"
   },
-  "version": "0.3.0"
+  "version": "0.4.0"
 }

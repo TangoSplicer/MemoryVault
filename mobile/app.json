@@ -15,7 +15,7 @@
     "scheme": "memoryvault",
     "slug": "memory-vault",
     "userInterfaceStyle": "automatic",
-    "version": "0.3.0",
+    "version": "0.4.0",
     "web": {
       "bundler": "metro"
     },
