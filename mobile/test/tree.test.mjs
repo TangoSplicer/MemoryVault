@@ -476,10 +476,13 @@ test("pedigree: tree members only, and nobody invented", () => {
 
 // --- Screens exist and are reachable ---
 
-test("screens: Add family and Tree are wired into Home, the tab bar and the screens", () => {
-  const home = read("src/screens/HomeScreen.tsx");
-  assert.ok(home.includes("Add family"), "Home must offer Add family");
-  assert.ok(home.includes("Family tree"), "Home must offer the family tree");
+test("screens: Add family and Tree are wired into Today, the tab bar and the screens", () => {
+  // "Add family" lives on the Tree tab (and the family builder
+  // itself); the Tree tab is in the tab bar, and the quick view
+  // keeps its one-row tree toggle and the tree prompt.
+  const tree = read("src/screens/TreeScreen.tsx");
+  assert.ok(tree.includes("Add family"), "Tree must offer Add family");
+  assert.ok(tree.includes("Family tree"), "Tree must name the family tree");
   const app = read("App.tsx");
   assert.ok(app.includes("FamilyBuilderScreen"), "App must route the builder");
   assert.ok(app.includes("TreeScreen"), "App must route the tree");
@@ -489,7 +492,7 @@ test("screens: Add family and Tree are wired into Home, the tab bar and the scre
     "builder must let the focal person change",
   );
   assert.ok(
-    read("src/screens/TreeScreen.tsx").includes("Show earlier generations"),
+    tree.includes("Show earlier generations"),
     "tree must expand to earlier generations",
   );
   const person = read("src/screens/PersonScreen.tsx");

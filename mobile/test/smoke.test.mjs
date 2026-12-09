@@ -39,7 +39,9 @@ test("app entry and screens exist", () => {
     "src/lib/gate.ts",
     "src/lib/biometrics.ts",
     "src/lib/async-storage.ts",
-    "src/screens/HomeScreen.tsx",
+    "src/screens/TodayScreen.tsx",
+    "src/screens/PeopleScreen.tsx",
+    "src/screens/SettingsScreen.tsx",
     "src/screens/PersonScreen.tsx",
     "src/screens/CaptureScreen.tsx",
     "src/screens/GraphScreen.tsx",
@@ -78,14 +80,14 @@ test("batch 2: edit, delete with Undo, search, quick capture, on this day, pins,
   assert.ok(app.includes("EditScreen"), "App must render the edit screen");
   assert.ok(app.includes("undoLast"), "App must offer Undo after a delete");
   assert.ok(
-    app.includes('accessibilityLabel="Search your vault"'),
+    app.includes('tab("Search", "search"'),
     "the tab bar must have a Search tab",
   );
-  const home = read("src/screens/HomeScreen.tsx");
-  assert.ok(home.includes("Quick capture"), "Home must offer quick capture");
-  assert.ok(home.includes("On this day"), "Home must show On this day");
+  const today = read("src/screens/TodayScreen.tsx");
+  assert.ok(today.includes("Quick capture"), "Today must offer quick capture");
+  assert.ok(today.includes("On this day"), "Today must show On this day");
   assert.ok(
-    home.includes("Text only — there is no voice"),
+    today.includes("Text only — there is no voice"),
     "quick capture must say plainly it is text only, not voice",
   );
   // Voice recording is deliberately not built: no audio library.
@@ -199,11 +201,11 @@ test("safe area: App uses SafeAreaProvider and real insets, not RN SafeAreaView"
 });
 
 test("screens are scrollable so bottom buttons stay reachable", () => {
-  // Home and Capture were plain Views: when their content was taller
+  // Today and Capture were plain Views: when their content was taller
   // than the screen, the Save/Cancel buttons at the bottom could not
   // be reached at all. All three screens scroll within the safe area.
   for (const file of [
-    "src/screens/HomeScreen.tsx",
+    "src/screens/TodayScreen.tsx",
     "src/screens/PersonScreen.tsx",
     "src/screens/CaptureScreen.tsx",
   ]) {
@@ -284,13 +286,13 @@ test("secondary nodes: areas are added by the user, never pre-filled", () => {
   assert.ok(graph.includes("AREA_SUGGESTIONS"), "suggestions must be a named list");
   assert.ok(!store.includes("AREA_SUGGESTIONS"), "suggestions must not seed the store");
 
-  const home = read("src/screens/HomeScreen.tsx");
-  assert.ok(home.includes("Add area"), "Home must let the user add an area");
+  const people = read("src/screens/PeopleScreen.tsx");
+  assert.ok(people.includes("Add area"), "People must let the user add an area");
   assert.ok(
-    home.includes("Suggestions — tap to fill in"),
+    people.includes("Suggestions — tap to fill in"),
     "suggestions must only fill the input, never add",
   );
-  assert.ok(home.includes("onOpenGraph"), "Home must open the graph");
+  assert.ok(people.includes("onOpenGraph"), "People must open the graph");
 });
 
 test("person in more than one area: multi-area store, graph and picker", () => {
@@ -314,14 +316,14 @@ test("person in more than one area: multi-area store, graph and picker", () => {
     "area counts must include multi-area people in each area",
   );
 
-  const home = read("src/screens/HomeScreen.tsx");
-  assert.ok(home.includes("personAreaIds"), "Home must track several areas per person");
+  const people = read("src/screens/PeopleScreen.tsx");
+  assert.ok(people.includes("personBranchIds"), "People must track several areas per person");
   assert.ok(
-    home.includes("Under which areas? (optional — tap more than one)"),
+    people.includes("Under which areas or families? (optional — tap more than one)"),
     "the area picker on person creation must be multi-select",
   );
-  assert.ok(home.includes("togglePersonArea"), "area chips must toggle, not replace");
-  assert.ok(home.includes("branchesOfPerson"), "people list must show all their areas");
+  assert.ok(people.includes("togglePersonBranch"), "area chips must toggle, not replace");
+  assert.ok(people.includes("branchesOfPerson"), "people list must show all their areas");
 
   const lib = read("src/lib/graph.ts");
   assert.ok(
@@ -341,19 +343,18 @@ test("person in more than one area: multi-area store, graph and picker", () => {
 });
 
 test("areas section is collapsed by default, not a long list to scroll past", () => {
-  const home = read("src/screens/HomeScreen.tsx");
-  assert.ok(home.includes("areasOpen"), "Areas section must be expandable");
+  // Areas of life now live on the People tab, as a collapsible
+  // Accordion — closed when there is nothing in it, so it is one
+  // heading with a count, not rows to scroll past.
+  const people = read("src/screens/PeopleScreen.tsx");
+  assert.ok(people.includes("Accordion"), "Areas section must be collapsible");
   assert.ok(
-    home.includes("const [areasOpen, setAreasOpen] = useState(false)"),
-    "Areas section must start collapsed",
-  );
-  assert.ok(
-    home.includes("Areas of life ("),
+    people.includes("Areas of life ("),
     "the collapsed heading must show how many areas there are",
   );
   assert.ok(
-    home.includes("one compact row of area chips"),
-    "collapsed areas must be a compact chip row, not rows to scroll past",
+    people.includes("hasSomething={topBranches.length > 0}"),
+    "the areas section must start closed when there is nothing in it",
   );
 });
 
@@ -388,11 +389,11 @@ test("optional happened date and optional notification on the date", () => {
     "a notification with no date must be refused, not silently saved",
   );
 
-  const home = read("src/screens/HomeScreen.tsx");
-  assert.ok(home.includes("Due today"), "Home must show items due today");
+  const today = read("src/screens/TodayScreen.tsx");
+  assert.ok(today.includes("Due today"), "Today must show items due today");
   assert.ok(
-    home.includes("System\n                notifications are not wired up yet"),
-    "Home must say system notifications are not wired up yet",
+    today.includes("notifications are not wired up yet"),
+    "Today must say system notifications are not wired up yet",
   );
 
   const person = read("src/screens/PersonScreen.tsx");
@@ -466,11 +467,11 @@ test("dates are DD/MM/YYYY for the user, ISO in the store, and Due today uses th
     "the notification toggle must be offered for events and reminders",
   );
 
-  const home = read("src/screens/HomeScreen.tsx");
-  assert.ok(home.includes("todayISO"), "Home must use the local today");
+  const today = read("src/screens/TodayScreen.tsx");
+  assert.ok(today.includes("todayISO"), "Today must use the local today");
   assert.ok(
-    !home.includes("toISOString"),
-    "Home must not use the UTC date for Due today",
+    !today.includes("toISOString"),
+    "Today must not use the UTC date for Due today",
   );
 
   const store = read("src/lib/store.ts");
@@ -534,22 +535,22 @@ test("centre-node items: Just for me in Capture, Home and the graph", () => {
     "Capture must be openable pre-targeted at the centre node",
   );
 
-  const home = read("src/screens/HomeScreen.tsx");
-  assert.ok(home.includes("Just for me"), "Home must show the centre node's own items");
+  const today = read("src/screens/TodayScreen.tsx");
+  assert.ok(today.includes("Just for me"), "Today must show the centre node's own items");
   assert.ok(
-    home.includes("centreQuickView"),
-    "Home must read the centre quick view",
+    today.includes("centreQuickView"),
+    "Today must read the centre quick view",
   );
   assert.ok(
-    home.includes('onCapture("reminder", true)'),
+    today.includes('onCapture("reminder", true)'),
     "Just for me must have its own Add for things to remember",
   );
   assert.ok(
-    home.includes('onCapture("event", true)'),
+    today.includes('onCapture("event", true)'),
     "Just for me must have its own Add for events",
   );
   assert.ok(
-    home.includes('onCapture("memory", true)'),
+    today.includes('onCapture("memory", true)'),
     "Just for me must have its own Add for memories",
   );
 
@@ -705,10 +706,10 @@ test("link a person to an existing memory after it is saved — memories only", 
     person.includes("MemoryRow"),
     "the person quick view must use the memory row for its memories",
   );
-  const home = read("src/screens/HomeScreen.tsx");
+  const today = read("src/screens/TodayScreen.tsx");
   assert.ok(
-    home.includes("MemoryRow"),
-    "Home's Just for me memories must use the same memory row",
+    today.includes("MemoryRow"),
+    "Today's Just for me memories must use the same memory row",
   );
   const graph = read("src/screens/GraphScreen.tsx");
   assert.ok(
@@ -758,7 +759,7 @@ test("graph screen: pinch zoom, pan, reset, expandable filters, tap to open", ()
   assert.ok(app.includes('"graph"'), "App must have a graph screen");
   assert.ok(app.includes("GraphScreen"), "App must render the graph screen");
   assert.ok(
-    app.includes('accessibilityLabel="Graph"'),
+    app.includes('tab("Graph", "graph"'),
     "the tab bar must have a Graph tab",
   );
 });
@@ -795,17 +796,17 @@ test("graph fixes: areas after creation, multi-person relationships, connected g
     person.includes("tap more than one"),
     "the relationship form must offer more than one person",
   );
-  const home = read("src/screens/HomeScreen.tsx");
+  const today = read("src/screens/TodayScreen.tsx");
   assert.ok(
-    home.includes("What is it?"),
+    today.includes("What is it?"),
     "quick capture must offer what kind of item it is",
   );
   assert.ok(
-    home.includes("Who is it for?"),
+    today.includes("Who is it for?"),
     "quick capture must offer who it is for",
   );
   assert.ok(
-    home.includes("Text only — there is no voice recording."),
+    today.includes("Text only — there is no voice recording."),
     "quick capture must still say plainly it is text only, not voice",
   );
 });
@@ -873,7 +874,7 @@ test("graph repulsion: nodes repel so two can never sit on top of each other", (
     screen.indexOf("{relLabels}") > screen.indexOf("placed.map"),
     "relationship labels must render after the nodes, never under them",
   );
-  // The version on Home must agree with app.json and package.json,
+  // The version in Settings must agree with app.json and package.json,
   // so the build on the phone can always be told apart from the last.
   const version = read("src/lib/version.ts");
   const appJson = JSON.parse(read("app.json"));
@@ -883,16 +884,16 @@ test("graph repulsion: nodes repel so two can never sit on top of each other", (
   assert.equal(
     appJson.expo.version,
     match[1],
-    "app.json version must match the version shown on Home",
+    "app.json version must match the version shown in Settings",
   );
   assert.equal(
     packageJson.version,
     match[1],
-    "package.json version must match the version shown on Home",
+    "package.json version must match the version shown in Settings",
   );
-  const home = read("src/screens/HomeScreen.tsx");
+  const settings = read("src/screens/SettingsScreen.tsx");
   assert.ok(
-    home.includes("Version {APP_VERSION}"),
-    "Home must show the app version so the build on the phone can be identified",
+    settings.includes("Version {APP_VERSION}"),
+    "Settings must show the app version so the build on the phone can be identified",
   );
 });
