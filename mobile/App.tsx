@@ -9,12 +9,15 @@ import { CaptureScreen } from "./src/screens/CaptureScreen";
 import { EditScreen } from "./src/screens/EditScreen";
 import { FamilyBuilderScreen } from "./src/screens/FamilyBuilderScreen";
 import { GraphScreen } from "./src/screens/GraphScreen";
-import { HomeScreen } from "./src/screens/HomeScreen";
+import { PeopleScreen } from "./src/screens/PeopleScreen";
 import { PersonScreen } from "./src/screens/PersonScreen";
 import { SearchScreen } from "./src/screens/SearchScreen";
+import { SettingsScreen } from "./src/screens/SettingsScreen";
+import { TodayScreen } from "./src/screens/TodayScreen";
 import { TreeScreen } from "./src/screens/TreeScreen";
 import { vaultStore } from "./src/lib/store";
 import { appStorage } from "./src/lib/async-storage";
+import { EMPTY_FILTERS, type GraphFilters } from "./src/lib/graph";
 import {
   loadExportHistory,
   loadSettings,
@@ -30,12 +33,25 @@ import type {
 } from "./src/lib/types";
 
 /**
- * MemoryVault — four screens, no navigation library yet.
- * Home is setup and the person list; Graph is the explorable canvas
- * (pinch zoom, pan, filters, reset); tapping a person opens their
- * quick view; "+" opens capture. The store is a singleton (see
- * src/lib/store.ts), so screens re-read it on every render; `tick`
- * forces a re-render after a write (adding a person, saving a capture).
+ * MemoryVault — ten screens, no navigation library yet.
+ * Today is the dashboard (Due today, quick capture, Just for me);
+ * People is the people list and areas/groups management; Graph is
+ * the explorable canvas (pinch zoom, pan, filters, reset); Tree is
+ * the family-tree pedigree; Search finds things; Settings holds
+ * backup and export, the vault lock and the version. Tapping a
+ * person opens their quick view; "+" opens capture. The store is a
+ * singleton (see src/lib/store.ts), so screens re-read it on every
+ * render; `tick` forces a re-render after a write (adding a person,
+ * saving a capture).
+ *
+ * The tab bar has seven buttons — Today, People, Graph, Tree,
+ * Search, Settings and +. The active tab is highlighted (blue
+ * background, bold text) so the user can tell at a glance which
+ * tab they are on; sub-screens (a person's quick view, capture,
+ * edit, the family builder) show no active tab. Tapping a group
+ * in People, or an area or group hit in Search, opens the Graph
+ * with that filter already on; tapping Graph in the tab bar clears
+ * it.
  *
  * Safe area: Expo SDK 58 enables edge-to-edge on Android, so content
  * draws under the status bar and the system navigation bar unless the
@@ -47,7 +63,7 @@ import type {
  * notification bar. Every screen sits inside this layout, so they all
  * get the insets — no screen applies them itself.
  *
- * Launch: the saved vault is loaded from the phone before Home is
+ * Launch: the saved vault is loaded from the phone before Today is
  * shown ("Loading your vault…"), so a restart never shows an empty
  * vault for a moment and then fills in. If the biometric gate is on
  * and the phone can do a check, a lock screen is shown until the
@@ -79,6 +95,10 @@ function Shell() {
     biometricGate: false,
   });
   const [exportHistory, setExportHistory] = useState<ExportRecord[]>([]);
+  // Filters the Graph opens with when reached from People or Search
+  // (a group or an area, focused on it). Null means "no filters" —
+  // what the Graph tab itself always opens with.
+  const [graphFilters, setGraphFilters] = useState<GraphFilters | null>(null);
   // Undo banner after a delete: the label for what was removed, and
   // a 30-second window to put it back. The store holds the removed
   // pieces (one slot — a new delete replaces it), and Undo is only
@@ -100,7 +120,7 @@ function Shell() {
       if (load.status === "corrupt") {
         // The saved vault could not be read. It has NOT been
         // deleted and saving is blocked until the user chooses
-        // "Start fresh" on Home — the vault opens empty in memory.
+        // "Start fresh" in Settings — the vault opens empty in memory.
         setCorruptError(load.error ?? "Your saved vault could not be read.");
       }
       if (!loadedSettings.biometricGate) {
@@ -119,7 +139,7 @@ function Shell() {
     })().catch(() => {
       // Loading must never crash the launch. If storage itself
       // failed, the vault opens empty in memory and the note on
-      // Home says saving is not working.
+      // Today says saving is not working.
       if (!cancelled) setPhase("open");
     });
     return () => {
@@ -186,6 +206,11 @@ function Shell() {
     forCentre?: boolean,
   ) => setScreen({ name: "capture", personId, kind, forCentre });
 
+  const openGraph = (filters: GraphFilters | null) => {
+    setGraphFilters(filters);
+    setScreen({ name: "graph" });
+  };
+
   if (phase === "loading") {
     return (
       <View style={[styles.root, { paddingTop: insets.top }]}>
@@ -227,23 +252,70 @@ function Shell() {
     );
   }
 
+  // Which tab, if any, is active — sub-screens show no active tab.
+  const activeTab =
+    screen.name === "home"
+      ? "today"
+      : screen.name === "people"
+        ? "people"
+        : screen.name === "graph"
+          ? "graph"
+          : screen.name === "tree"
+            ? "tree"
+            : screen.name === "search"
+              ? "search"
+              : screen.name === "settings"
+                ? "settings"
+                : null;
+
+  const tab = (
+    label: string,
+    tabId: string,
+    onPress: () => void,
+    accessibilityLabel: string,
+  ) => {
+    const active = activeTab === tabId;
+    return (
+      <TouchableOpacity
+        accessibilityLabel={accessibilityLabel}
+        accessibilityRole="button"
+        onPress={onPress}
+        style={[styles.tabButton, active ? styles.tabButtonActive : undefined]}
+      >
+        <Text style={[styles.tabText, active ? styles.tabTextActive : undefined]}>
+          {label}
+        </Text>
+      </TouchableOpacity>
+    );
+  };
+
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
       {screen.name === "home" && (
-        <HomeScreen
-          onOpenPerson={(personId) => setScreen({ name: "person", personId })}
-          onOpenGraph={() => setScreen({ name: "graph" })}
+        <TodayScreen
           onCapture={(kind, forCentre) =>
             openCapture(undefined, kind, forCentre)
           }
-          onOpenSearch={() => setScreen({ name: "search" })}
-          onOpenFamily={(focalId) => setScreen({ name: "family", focalId })}
-          onOpenTree={(focalId) => setScreen({ name: "tree", focalId })}
           onEdit={(nodeId, ownerId) =>
             setScreen({ name: "edit", nodeId, ownerId })
           }
+          onOpenSettings={() => setScreen({ name: "settings" })}
+          refresh={refresh}
+          corruptError={corruptError}
+        />
+      )}
+      {screen.name === "people" && (
+        <PeopleScreen
+          onOpenPerson={(personId) => setScreen({ name: "person", personId })}
+          onOpenGraph={(groupId) =>
+            openGraph({ ...EMPTY_FILTERS, groups: [groupId] })
+          }
           onDeleted={showUndo}
           refresh={refresh}
+        />
+      )}
+      {screen.name === "settings" && (
+        <SettingsScreen
           corruptError={corruptError}
           onRetryLoad={retryLoad}
           onDiscardCorrupt={discardCorrupt}
@@ -256,6 +328,7 @@ function Shell() {
       )}
       {screen.name === "graph" && (
         <GraphScreen
+          initialFilters={graphFilters ?? undefined}
           onOpenPerson={(personId) => setScreen({ name: "person", personId })}
           onOpenHome={() => setScreen({ name: "home" })}
         />
@@ -280,6 +353,7 @@ function Shell() {
           initialQuery={screen.query}
           onOpenPerson={(personId) => setScreen({ name: "person", personId })}
           onOpenHome={() => setScreen({ name: "home" })}
+          onOpenGraph={(filters) => openGraph(filters)}
         />
       )}
       {screen.name === "person" && (
@@ -334,38 +408,12 @@ function Shell() {
           { paddingBottom: Math.max(insets.bottom, 12) },
         ]}
       >
-        <TouchableOpacity
-          accessibilityLabel="Home"
-          accessibilityRole="button"
-          onPress={() => setScreen({ name: "home" })}
-          style={styles.tabButton}
-        >
-          <Text style={styles.tabText}>Home</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          accessibilityLabel="Graph"
-          accessibilityRole="button"
-          onPress={() => setScreen({ name: "graph" })}
-          style={styles.tabButton}
-        >
-          <Text style={styles.tabText}>Graph</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          accessibilityLabel="Family tree"
-          accessibilityRole="button"
-          onPress={() => setScreen({ name: "tree" })}
-          style={styles.tabButton}
-        >
-          <Text style={styles.tabText}>Tree</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          accessibilityLabel="Search your vault"
-          accessibilityRole="button"
-          onPress={() => setScreen({ name: "search" })}
-          style={styles.tabButton}
-        >
-          <Text style={styles.tabText}>Search</Text>
-        </TouchableOpacity>
+        {tab("Today", "today", () => setScreen({ name: "home" }), "Today")}
+        {tab("People", "people", () => setScreen({ name: "people" }), "People")}
+        {tab("Graph", "graph", () => openGraph(null), "Graph")}
+        {tab("Tree", "tree", () => setScreen({ name: "tree" }), "Family tree")}
+        {tab("Search", "search", () => setScreen({ name: "search" }), "Search your vault")}
+        {tab("Settings", "settings", () => setScreen({ name: "settings" }), "Settings")}
         <TouchableOpacity
           accessibilityLabel="Add a memory, event or reminder"
           accessibilityRole="button"
@@ -401,11 +449,13 @@ const styles = StyleSheet.create({
     backgroundColor: "#10182A",
     borderRadius: 12,
     flex: 1,
-    marginHorizontal: 4,
+    marginHorizontal: 2,
     minHeight: 44,
     justifyContent: "center",
   },
-  tabText: { color: "#FFFFFF", fontSize: 16, fontWeight: "600" },
+  tabButtonActive: { backgroundColor: "#2A4A7F" },
+  tabText: { color: "#FFFFFF", fontSize: 13, fontWeight: "600" },
+  tabTextActive: { fontWeight: "800" },
   title: { color: "#FFFFFF", fontSize: 28, fontWeight: "700" },
   undoBanner: {
     alignItems: "center",
