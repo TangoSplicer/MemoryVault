@@ -81,6 +81,18 @@ export interface VaultNode {
    * A vault saved before this field existed loads with it off.
    */
   onTree: boolean;
+  /**
+   * Tertiary families (0.4.0): for a branch, the person who owns
+   * the group — e.g. "Joshua's Family" is a branch whose parentId
+   * is Joshua. A branch with no parentId is a top-level area under
+   * the centre node. Only branches carry this; people keep their
+   * group membership as edges (branch → person), exactly like areas.
+   */
+  parentId?: string;
+  /** Birth date of a person, ISO (YYYY-MM-DD), "" when not set. */
+  birthDate?: string;
+  /** Death date of a person, ISO (YYYY-MM-DD), "" when not set. */
+  deathDate?: string;
 }
 
 export interface Edge {
@@ -103,6 +115,8 @@ export interface Relationship {
   fromId: string;
   toId: string;
   label: string;
+  /** Free-text note on the relationship, "" when none (0.4.0). */
+  note?: string;
 }
 
 /** One end of a relationship, as seen from one person's quick view. */
@@ -193,6 +207,8 @@ export interface VaultSettings {
 export type Screen =
   | { name: "home" }
   | { name: "graph" }
+  | { name: "people" }
+  | { name: "settings" }
   | { name: "person"; personId: string }
   | { name: "capture"; personId?: string; kind?: CaptureKind; forCentre?: boolean }
   /** Search across titles, notes and tags. `query` pre-fills the search, e.g. from a tag chip. */

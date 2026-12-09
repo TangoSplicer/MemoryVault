@@ -4,7 +4,7 @@
  * The gate is OFF by default. The vault is local-only and the phone
  * itself is locked, so forcing a fingerprint on first launch would
  * be a new lock the user never asked for; the user turns it on
- * himself from the "Vault lock" section on Home. Turning it on first proves
+ * himself from the "Vault lock" section in Settings. Turning it on first proves
  * biometrics work on that phone (see lib/biometrics.ts), so the gate
  * is only ever on where a check has already succeeded once.
  *

@@ -58,6 +58,25 @@ export function builderRelationship(
   return { fromId: newPersonId, toId: focalId, label };
 }
 
+/**
+ * Auto-name for a tertiary family (household) group, from the
+ * person who owns it: "Joshua's Family", "Alex's Family". The
+ * name is a starting point — the user can edit it like an area
+ * name. No group is ever created automatically; this only names
+ * one the user asked for.
+ */
+export function familyGroupName(ownerTitle: string): string {
+  return `${ownerTitle}'s Family`;
+}
+
+/** Years to show on a tree node, e.g. "b. 1990" or "b. 1990 · d. 2020". Years only — the full DD/MM/YYYY dates live in the quick view. */
+export function lifeDatesLabel(node: VaultNode): string {
+  const parts: string[] = [];
+  if (node.birthDate) parts.push(`b. ${node.birthDate.slice(0, 4)}`);
+  if (node.deathDate) parts.push(`d. ${node.deathDate.slice(0, 4)}`);
+  return parts.join(" · ");
+}
+
 /** Labels that mean "this person is partnered to that person". */
 export const TREE_PROMPT_PARTNER_LABELS = ["Wife", "Husband", "Partner"] as const;
 
@@ -167,6 +186,115 @@ function nodeNum(id: string): number {
   return Number(id.replace(/^n/, "")) || 0;
 }
 
+/** Labels that step from a person to their parent (either direction of the link). */
+const PARENT_LABELS = new Set(["Mother", "Father", "Grandmother", "Grandfather"]);
+/** Labels that step from a person to their child (either direction of the link). */
+const CHILD_LABELS = new Set(["Son", "Daughter"]);
+
+/**
+ * Step from one person to their parents, or to their children,
+ * across one relationship — either direction of the link counts:
+ * "Alex is the Daughter of Sam" and "Sam is the Mother of Alex"
+ * both say Sam is Alex's parent.
+ */
+function stepParents(
+  personId: string,
+  relationships: Relationship[],
+): string[] {
+  const out: string[] = [];
+  for (const r of relationships) {
+    if (r.fromId === personId && CHILD_LABELS.has(r.label)) out.push(r.toId);
+    else if (r.toId === personId && PARENT_LABELS.has(r.label)) out.push(r.fromId);
+  }
+  return out;
+}
+
+function stepChildren(
+  personId: string,
+  relationships: Relationship[],
+): string[] {
+  const out: string[] = [];
+  for (const r of relationships) {
+    if (r.fromId === personId && PARENT_LABELS.has(r.label)) out.push(r.toId);
+    else if (r.toId === personId && CHILD_LABELS.has(r.label)) out.push(r.fromId);
+  }
+  return out;
+}
+
+/** Everyone reachable by walking up (parents, grandparents, …) from a person, plus that person. */
+export function ancestorIds(
+  personId: string,
+  relationships: Relationship[],
+): Set<string> {
+  const seen = new Set<string>([personId]);
+  const queue = [personId];
+  while (queue.length > 0) {
+    const current = queue.shift() as string;
+    for (const next of stepParents(current, relationships)) {
+      if (!seen.has(next)) {
+        seen.add(next);
+        queue.push(next);
+      }
+    }
+  }
+  return seen;
+}
+
+/** Everyone reachable by walking down (children, grandchildren, …) from a person, plus that person. */
+export function descendantIds(
+  personId: string,
+  relationships: Relationship[],
+): Set<string> {
+  const seen = new Set<string>([personId]);
+  const queue = [personId];
+  while (queue.length > 0) {
+    const current = queue.shift() as string;
+    for (const next of stepChildren(current, relationships)) {
+      if (!seen.has(next)) {
+        seen.add(next);
+        queue.push(next);
+      }
+    }
+  }
+  return seen;
+}
+
+/**
+ * The bloodline of a person: them, their ancestors and their
+ * descendants, by parent/child links only. Used for the
+ * spouses'-families toggle: with the toggle off, the tree shows the
+ * bloodline plus the partners seated beside bloodline people, and
+ * leaves out everyone who is only there through a spouse's family
+ * (a partner's parents, siblings, and so on).
+ */
+export function bloodlineIds(
+  personId: string,
+  relationships: Relationship[],
+): Set<string> {
+  const out = new Set<string>([personId]);
+  for (const id of ancestorIds(personId, relationships)) out.add(id);
+  for (const id of descendantIds(personId, relationships)) out.add(id);
+  return out;
+}
+
+export interface PedigreeOptions {
+  /**
+   * Narrow the tree to one side of a person: their ancestors, or
+   * their descendants. "all" (the default) shows the whole tree
+   * around the focal person. The person is `filterPersonId` when
+   * given, otherwise the focal person.
+   */
+  mode?: "all" | "ancestors" | "descendants";
+  filterPersonId?: string;
+  /**
+   * When false, people who are only on the tree through a spouse's
+   * family are left out — the focal person's bloodline plus the
+   * partners seated beside them. True (the default) shows everyone
+   * on the tree, as before.
+   */
+  includeSpouseFamilies?: boolean;
+}
+
 export interface Pedigree {
   /** Generation number → people in it, in vault order. 0 is the focal person's generation; negative is above (parents), positive below (children). */
   generations: Map<number, VaultNode[]>;
@@ -195,6 +323,7 @@ export function pedigreeGenerations(
   focalId: string,
   nodes: VaultNode[],
   relationships: Relationship[],
+  options: PedigreeOptions = {},
 ): Pedigree {
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const focal = byId.get(focalId);
@@ -237,8 +366,21 @@ export function pedigreeGenerations(
     list.push(node);
     generations.set(gen, list);
   }
+  // Within a generation, siblings sit in age order: earliest birth
+  // date first. Someone with no birth date recorded sorts after
+  // everyone with one, then by vault order — never invented.
   for (const list of generations.values()) {
-    list.sort((a, b) => nodeNum(a.id) - nodeNum(b.id));
+    list.sort(
+      (a, b) =>
+        (a.birthDate ?? "") === "" && (b.birthDate ?? "") === ""
+          ? nodeNum(a.id) - nodeNum(b.id)
+          : (a.birthDate ?? "") === ""
+            ? 1
+            : (b.birthDate ?? "") === ""
+              ? -1
+              : (a.birthDate as string).localeCompare(b.birthDate as string) ||
+                nodeNum(a.id) - nodeNum(b.id),
+    );
   }
   // Partners seated beside their person: a Wife/Husband/Partner
   // link between two people in the same generation, both shown.
@@ -252,6 +394,42 @@ export function pedigreeGenerations(
     if (!shown(a) || !shown(b)) continue;
     if (!partners.has(a.id)) partners.set(a.id, b.id);
     if (!partners.has(b.id)) partners.set(b.id, a.id);
+  }
+  // Filters, applied after the full pedigree is worked out so the
+  // generations themselves never change — only which rows are shown.
+  const mode = options.mode ?? "all";
+  if (mode !== "all") {
+    const personId = options.filterPersonId ?? focalId;
+    const keep =
+      mode === "ancestors"
+        ? ancestorIds(personId, relationships)
+        : descendantIds(personId, relationships);
+    for (const [gen, list] of [...generations]) {
+      const kept = list.filter((n) => keep.has(n.id));
+      if (kept.length === 0) generations.delete(gen);
+      else generations.set(gen, kept);
+    }
+  }
+  if (options.includeSpouseFamilies === false) {
+    const bloodline = bloodlineIds(focalId, relationships);
+    const keep = new Set<string>(bloodline);
+    for (const [a, b] of partners) {
+      if (bloodline.has(a)) keep.add(b);
+    }
+    for (const [gen, list] of [...generations]) {
+      const kept = list.filter((n) => keep.has(n.id));
+      if (kept.length === 0) generations.delete(gen);
+      else generations.set(gen, kept);
+    }
+  }
+  // A partner pair only seats together when both ends survived the
+  // filters above.
+  const shownIds = new Set<string>();
+  for (const list of generations.values()) {
+    for (const n of list) shownIds.add(n.id);
+  }
+  for (const [a, b] of [...partners]) {
+    if (!shownIds.has(a) || !shownIds.has(b)) partners.delete(a);
   }
   return { generations, partners };
 }

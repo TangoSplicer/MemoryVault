@@ -41,6 +41,7 @@ import {
   VAULT_KEY,
 } from "./persistence.ts";
 import { todayISO } from "./dates.ts";
+import { familyGroupName } from "./family.ts";
 
 /**
  * Relationship labels offered as suggestions — suggestions only,
@@ -86,6 +87,12 @@ export interface ItemOptions {
   quickCapture?: boolean;
   /** On the family tree (people only — the centre node is always on it). */
   onTree?: boolean;
+  /** Tertiary family owner: for a branch, the person who owns the group. */
+  parentId?: string;
+  /** Birth date of a person, ISO YYYY-MM-DD. */
+  birthDate?: string;
+  /** Death date of a person, ISO YYYY-MM-DD. */
+  deathDate?: string;
 }
 
 function validDate(value: string): boolean {
@@ -289,7 +296,9 @@ export class VaultStore {
       // has no onTree field — fill in the defaults instead of
       // leaving them undefined, so old saved vaults still load.
       // onTree defaults OFF for everyone except the centre node:
-      // nothing is silently put on the tree by an update.
+      // nothing is silently put on the tree by an update. A vault
+      // saved before 0.4.0 likewise has no parentId (tertiary
+      // family owner), birthDate/deathDate or relationship note.
       this.nodes = new Map(
         snapshot.nodes.map((n) => [
           n.id,
@@ -300,11 +309,17 @@ export class VaultStore {
             recursYearly: n.recursYearly ?? false,
             quickCapture: n.quickCapture ?? false,
             onTree: n.kind === "centre" ? true : (n.onTree ?? false),
+            parentId: n.kind === "branch" ? n.parentId : undefined,
+            birthDate: n.kind === "person" ? (n.birthDate ?? "") : undefined,
+            deathDate: n.kind === "person" ? (n.deathDate ?? "") : undefined,
           },
         ]),
       );
       this.edges = snapshot.edges.map((e) => ({ ...e }));
-      this.relationshipList = snapshot.relationships.map((r) => ({ ...r }));
+      this.relationshipList = snapshot.relationships.map((r) => ({
+        ...r,
+        note: r.note ?? "",
+      }));
       this.nextId = snapshot.nextId;
       this.nextRelId = snapshot.nextRelId;
     } finally {
@@ -348,6 +363,12 @@ export class VaultStore {
       // on it — from the family builder, a tree prompt, or the
       // toggle in their quick view. Never silently on.
       onTree: kind === "centre" ? true : (options.onTree ?? false),
+      // Tertiary family owner (branches only) and a person's birth
+      // and death dates (people only) — both 0.4.0, both blank
+      // unless the user set them.
+      parentId: kind === "branch" ? options.parentId : undefined,
+      birthDate: kind === "person" ? (options.birthDate ?? "") : undefined,
+      deathDate: kind === "person" ? (options.deathDate ?? "") : undefined,
     });
     this.changed();
     return id;
@@ -425,15 +446,142 @@ export class VaultStore {
    * the centre node. Areas are never pre-filled; the user adds them
    * himself, choosing from suggestions or typing his own. The centre
    * node must exist first.
+   *
+   * With `parentId` (a person), the branch is instead a tertiary
+   * family group owned by that person — e.g. "Joshua's Family" —
+   * and it hangs off the owner, not the centre node. The edge from
+   * the centre node is only added for top-level areas; a group is
+   * reached through its owner. See `addFamilyGroup`.
    */
-  addBranch(name: string): string {
+  addBranch(name: string, parentId?: string): string {
     const centre = this.centre();
     if (!centre) {
       throw new Error("Set up your centre node first.");
     }
-    const id = this.addNode("branch", name);
-    this.addEdge(centre.id, id, "has");
+    if (parentId !== undefined) {
+      const owner = this.nodes.get(parentId);
+      if (!owner || owner.kind !== "person") {
+        throw new Error("A family group needs a person to belong to.");
+      }
+    }
+    const id = this.addNode("branch", name, "", "", { parentId });
+    if (parentId === undefined) {
+      this.addEdge(centre.id, id, "has");
+    }
     return id;
+  }
+
+  /**
+   * Add a tertiary family (household) group owned by a person.
+   * The name defaults to "{Owner}'s Family" — auto-named after the
+   * owner, as the user asked — and can be edited afterwards like an
+   * area name. A group may start empty or with its first member;
+   * either way it exists from here. No group is ever created
+   * automatically. Returns the group's id.
+   */
+  addFamilyGroup(ownerId: string, name?: string, firstMemberIds: string[] = []): string {
+    const owner = this.nodes.get(ownerId);
+    if (!owner || owner.kind !== "person") {
+      throw new Error("A family group needs a person to belong to.");
+    }
+    const cleanName = (name ?? "").trim();
+    const id = this.addBranch(
+      cleanName === "" ? familyGroupName(owner.title) : cleanName,
+      ownerId,
+    );
+    for (const memberId of [...new Set(firstMemberIds)]) {
+      this.addPersonToArea(memberId, id);
+    }
+    return id;
+  }
+
+  /** Rename an area or a family group. The name must not be blank. */
+  renameBranch(id: string, name: string): void {
+    const node = this.nodes.get(id);
+    if (!node || node.kind !== "branch") {
+      throw new Error("That area is not in the vault.");
+    }
+    const clean = name.trim();
+    if (clean === "") {
+      throw new Error("An area needs a name.");
+    }
+    node.title = clean;
+    this.changed();
+  }
+
+  /** Is this branch a tertiary family group (owned by a person)? */
+  isFamilyGroup(branch: VaultNode): boolean {
+    return branch.kind === "branch" && branch.parentId !== undefined;
+  }
+
+  /** Every tertiary family group in the vault, in the order added. */
+  familyGroups(): VaultNode[] {
+    return this.branches().filter((b) => this.isFamilyGroup(b));
+  }
+
+  /** Every top-level area (no owner), in the order added. */
+  topLevelBranches(): VaultNode[] {
+    return this.branches().filter((b) => !this.isFamilyGroup(b));
+  }
+
+  /** The family groups owned by one person, in the order added. */
+  groupsOwnedBy(personId: string): VaultNode[] {
+    return this.familyGroups().filter((b) => b.parentId === personId);
+  }
+
+  /** The family groups a person belongs to (is a member of), in the order the groups were added. */
+  groupsOfPerson(personId: string): VaultNode[] {
+    return this.branchesOfPerson(personId).filter((b) =>
+      this.isFamilyGroup(b),
+    );
+  }
+
+  /** The family groups an item's owners belong to — for search hits ("In Josh's Family"). */
+  groupsOfItem(itemId: string): VaultNode[] {
+    const seen = new Set<string>();
+    const out: VaultNode[] = [];
+    for (const owner of this.itemOwners(itemId)) {
+      for (const group of this.groupsOfPerson(owner.id)) {
+        if (!seen.has(group.id)) {
+          seen.add(group.id);
+          out.push(group);
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Change a person's name, note, birth date or death date.
+   * Dates are ISO (the screen converts DD/MM/YYYY); a death date
+   * before the birth date is refused, not silently saved. Birth
+   * and death dates are optional — blank clears them.
+   */
+  updatePerson(
+    id: string,
+    patch: { title?: string; note?: string; birthDate?: string; deathDate?: string },
+  ): void {
+    const node = this.nodes.get(id);
+    if (!node || node.kind !== "person") {
+      throw new Error("That person is not in the vault.");
+    }
+    const title = patch.title !== undefined ? patch.title.trim() : node.title;
+    if (title === "") {
+      throw new Error("A person needs a name.");
+    }
+    const birthDate = patch.birthDate !== undefined ? patch.birthDate : (node.birthDate ?? "");
+    const deathDate = patch.deathDate !== undefined ? patch.deathDate : (node.deathDate ?? "");
+    if (!validDate(birthDate) || !validDate(deathDate)) {
+      throw new Error("Use a date like 28/11/2026, or leave it blank.");
+    }
+    if (birthDate !== "" && deathDate !== "" && deathDate < birthDate) {
+      throw new Error("A death date cannot be before the birth date.");
+    }
+    node.title = title;
+    if (patch.note !== undefined) node.note = patch.note;
+    node.birthDate = birthDate;
+    node.deathDate = deathDate;
+    this.changed();
   }
 
   /** Every area (branch) in the vault, in the order added. */
@@ -981,7 +1129,7 @@ export class VaultStore {
    * refused, while the same two people may carry more than one label
    * (e.g. wife and colleague).
    */
-  addRelationship(fromId: string, toId: string, label: string): string {
+  addRelationship(fromId: string, toId: string, label: string, note = ""): string {
     const cleanLabel = label.trim();
     if (cleanLabel === "") {
       throw new Error("Add a label for the relationship — e.g. Wife.");
@@ -1004,9 +1152,19 @@ export class VaultStore {
     }
     this.nextRelId += 1;
     const id = `r${this.nextRelId}`;
-    this.relationshipList.push({ id, fromId, toId, label: cleanLabel });
+    this.relationshipList.push({ id, fromId, toId, label: cleanLabel, note: note.trim() });
     this.changed();
     return id;
+  }
+
+  /** Change the free-text note on a relationship. Blank clears it. */
+  updateRelationshipNote(id: string, note: string): void {
+    const rel = this.relationshipList.find((r) => r.id === id);
+    if (!rel) {
+      throw new Error("That relationship is not in the vault.");
+    }
+    rel.note = note.trim();
+    this.changed();
   }
 
   /**
@@ -1023,6 +1181,7 @@ export class VaultStore {
     fromId: string,
     toIds: string[],
     label: string,
+    note = "",
   ): {
     saved: string[];
     skipped: { toId: string; reason: string }[];
@@ -1035,7 +1194,7 @@ export class VaultStore {
     const skipped: { toId: string; reason: string }[] = [];
     for (const toId of [...new Set(toIds)]) {
       try {
-        saved.push(this.addRelationship(fromId, toId, cleanLabel));
+        saved.push(this.addRelationship(fromId, toId, cleanLabel, note));
       } catch (err) {
         skipped.push({
           toId,
@@ -1096,13 +1255,15 @@ export class VaultStore {
     const person = this.nodes.get(personId);
     if (!person) return [];
     return this.relationshipsOf(personId).map(({ relationship, other, fromMe }) => {
-      if (fromMe) {
-        return `${relationship.label} of ${other.title}`;
-      }
-      const label =
-        relationship.label.charAt(0).toLowerCase() +
-        relationship.label.slice(1);
-      return `${other.title} is the ${label} of ${person.title}`;
+      const phrase = fromMe
+        ? `${relationship.label} of ${other.title}`
+        : `${other.title} is the ${
+            relationship.label.charAt(0).toLowerCase() +
+            relationship.label.slice(1)
+          } of ${person.title}`;
+      // A note on the relationship rides with its phrase, so it
+      // shows wherever the phrase does — quick view and graph detail.
+      return relationship.note ? `${phrase} — ${relationship.note}` : phrase;
     });
   }
 
@@ -1263,6 +1424,8 @@ export class VaultStore {
     nodes: VaultNode[];
     edges: Edge[];
     relationships: Relationship[];
+    /** Family groups re-parented when their owner was deleted (owner id → group id), so Undo can put the owner back. */
+    reparentedGroups: { groupId: string; parentId: string }[];
   } | null = null;
 
   /** Plain-words label for what the last delete removed, or null when there is nothing to undo. */
@@ -1275,12 +1438,14 @@ export class VaultStore {
     nodes: VaultNode[],
     edges: Edge[],
     relationships: Relationship[],
+    reparentedGroups: { groupId: string; parentId: string }[] = [],
   ): void {
     this.lastUndo = {
       label,
       nodes: nodes.map((n) => ({ ...n, tags: [...n.tags] })),
       edges: edges.map((e) => ({ ...e })),
       relationships: relationships.map((r) => ({ ...r })),
+      reparentedGroups: reparentedGroups.map((g) => ({ ...g })),
     };
   }
 
@@ -1293,7 +1458,7 @@ export class VaultStore {
    */
   undoLast(): string | null {
     if (!this.lastUndo) return null;
-    const { label, nodes, edges, relationships } = this.lastUndo;
+    const { label, nodes, edges, relationships, reparentedGroups } = this.lastUndo;
     this.lastUndo = null;
     for (const node of nodes) {
       if (!this.nodes.has(node.id)) {
@@ -1312,6 +1477,14 @@ export class VaultStore {
     for (const relationship of relationships) {
       if (!this.relationshipList.some((r) => r.id === relationship.id)) {
         this.relationshipList.push({ ...relationship });
+      }
+    }
+    // A delete that re-parented family groups put their owner back
+    // first — Undo restores the groups to that owner.
+    for (const { groupId, parentId } of reparentedGroups) {
+      const group = this.nodes.get(groupId);
+      if (group && group.kind === "branch" && this.nodes.has(parentId)) {
+        group.parentId = parentId;
       }
     }
     this.changed();
@@ -1344,8 +1517,17 @@ export class VaultStore {
     const removedNodes: VaultNode[] = [node];
     let removedEdges = this.edges.filter((e) => e.from === id || e.to === id);
     let removedRelationships: Relationship[] = [];
+    // Family groups this person owned are NOT deleted with them:
+    // they are re-parented to the centre node as top-level areas,
+    // with their members untouched. Undo puts the owner back.
+    let reparentedGroups: { groupId: string; parentId: string }[] = [];
     let label: string;
     if (node.kind === "person") {
+      const ownedGroups = this.groupsOwnedBy(id);
+      reparentedGroups = ownedGroups.map((g) => ({ groupId: g.id, parentId: id }));
+      for (const group of ownedGroups) {
+        group.parentId = undefined;
+      }
       // Items that belonged only to this person go too; shared
       // items stay for their other owners.
       const soleItems = this.childrenOf(id).filter(
@@ -1367,13 +1549,17 @@ export class VaultStore {
         soleItems.length > 0
           ? ` and ${soleItems.length} ${soleItems.length === 1 ? "item" : "items"} that belonged only to them`
           : ""
+      }${
+        ownedGroups.length > 0
+          ? ` — ${ownedGroups.map((g) => g.title).join(", ")} ${ownedGroups.length === 1 ? "is" : "are"} now top-level, not deleted`
+          : ""
       }`;
     } else if (node.kind === "branch") {
       label = `Deleted the area ${node.title}`;
     } else {
       label = `Deleted ${node.title}`;
     }
-    this.captureUndo(label, removedNodes, removedEdges, removedRelationships);
+    this.captureUndo(label, removedNodes, removedEdges, removedRelationships, reparentedGroups);
     const removedIds = new Set(removedNodes.map((n) => n.id));
     for (const removedId of removedIds) {
       this.nodes.delete(removedId);
@@ -1550,10 +1736,10 @@ export class VaultStore {
    * Save something fast from Quick capture: one line of text, plus
    * who it is for, what kind it is and a date where the kind needs
    * one — all from the quick entry itself, without opening the full
-   * Capture form. It lands in the Quick captures list on Home,
+   * Capture form. It lands in the Quick captures list on Today,
    * flagged so it can be tidied up later through the normal edit
    * flow. Text only: there is no voice recording (see the Quick
-   * capture section on Home, which says so plainly).
+   * capture section on Today, which says so plainly).
    *
    * Defaults keep the old one-line call working: a memory, just for
    * me, no date. Memories take a happened date, events and reminders
@@ -1627,16 +1813,17 @@ export class VaultStore {
    * Each hit says who it belongs to (a person, or Just for me), so
    * a tap can open it where it lives.
    */
-  search(query: string): { node: VaultNode; owners: VaultNode[] }[] {
+  search(query: string): { node: VaultNode; owners: VaultNode[]; groups: VaultNode[] }[] {
     const clean = query.trim().toLowerCase();
     if (clean === "") return [];
-    const hits: { node: VaultNode; owners: VaultNode[] }[] = [];
+    const hits: { node: VaultNode; owners: VaultNode[]; groups: VaultNode[] }[] = [];
     for (const node of this.allNodes()) {
       if (
         node.kind !== "memory" &&
         node.kind !== "event" &&
         node.kind !== "reminder" &&
-        node.kind !== "person"
+        node.kind !== "person" &&
+        node.kind !== "branch"
       ) {
         continue;
       }
@@ -1648,9 +1835,23 @@ export class VaultStore {
         .join(" ")
         .toLowerCase();
       if (!haystack.includes(clean)) continue;
+      // Groups the hit sits in, so a hit can say "In Josh's Family"
+      // the way it already says which area it is in: a group hit is
+      // itself, a person hit is the groups they belong to, an item
+      // hit is the groups its owners belong to.
       const owners =
-        node.kind === "person" ? [] : this.itemOwners(node.id);
-      hits.push({ node, owners });
+        node.kind === "person" || node.kind === "branch"
+          ? []
+          : this.itemOwners(node.id);
+      const groups =
+        node.kind === "branch"
+          ? this.isFamilyGroup(node)
+            ? [node]
+            : []
+          : node.kind === "person"
+            ? this.groupsOfPerson(node.id)
+            : this.groupsOfItem(node.id);
+      hits.push({ node, owners, groups });
     }
     return hits;
   }

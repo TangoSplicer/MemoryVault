@@ -54,7 +54,9 @@ function isNode(value: unknown): value is VaultNode {
   // and the family-tree field (onTree) are optional here: a vault
   // saved before them has none of them, and it must still load —
   // restoreSnapshot fills in the defaults. When they are present
-  // they must be the right shape.
+  // they must be the right shape. The 0.4.0 fields are the same:
+  // parentId (tertiary family owner, branches only), birthDate and
+  // deathDate (people only) are optional ISO date strings.
   const newFieldsOk =
     (value.pinned === undefined || typeof value.pinned === "boolean") &&
     (value.tags === undefined ||
@@ -64,7 +66,10 @@ function isNode(value: unknown): value is VaultNode {
       typeof value.recursYearly === "boolean") &&
     (value.quickCapture === undefined ||
       typeof value.quickCapture === "boolean") &&
-    (value.onTree === undefined || typeof value.onTree === "boolean");
+    (value.onTree === undefined || typeof value.onTree === "boolean") &&
+    (value.parentId === undefined || typeof value.parentId === "string") &&
+    (value.birthDate === undefined || typeof value.birthDate === "string") &&
+    (value.deathDate === undefined || typeof value.deathDate === "string");
   return (
     typeof value.id === "string" &&
     value.id !== "" &&
@@ -128,6 +133,7 @@ export function validateSnapshot(value: unknown): asserts value is VaultSnapshot
         typeof r.fromId === "string" &&
         typeof r.toId === "string" &&
         typeof r.label === "string" &&
+        (r.note === undefined || typeof r.note === "string") &&
         ids.has(r.fromId) &&
         ids.has(r.toId),
     )
@@ -143,6 +149,18 @@ export function validateSnapshot(value: unknown): asserts value is VaultSnapshot
     !Number.isInteger(value.nextRelId)
   ) {
     throw new Error("That saved vault has a broken id counter.");
+  }
+  // A tertiary family group's owner must be a node in the snapshot.
+  for (const node of nodes) {
+    if (
+      node.kind === "branch" &&
+      node.parentId !== undefined &&
+      !ids.has(node.parentId)
+    ) {
+      throw new Error(
+        "That saved vault has a family group whose owner is not in it.",
+      );
+    }
   }
   // Id counters must be at least as high as the highest id in use,
   // or restoring would reuse an id and overwrite a node.

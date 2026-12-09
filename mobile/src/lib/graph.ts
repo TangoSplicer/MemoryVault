@@ -123,7 +123,7 @@ export function relationshipEdgesFor(
     .map((r) => ({ from: r.fromId, to: r.toId, label: r.label }));
 }
 
-/** Area suggestions offered on Home — suggestions only, never pre-added. */
+/** Area suggestions offered on the People tab — suggestions only, never pre-added. */
 export const AREA_SUGGESTIONS = [
   "Work",
   "Home",
@@ -139,6 +139,8 @@ export const AREA_SUGGESTIONS = [
 export interface GraphFilters {
   /** Branch (area) ids to show. Empty means no area filter. */
   areas: string[];
+  /** Tertiary family group (branch owned by a person) ids to show. Empty means no group filter. */
+  groups: string[];
   /** Person ids to show. Empty means no person filter. */
   persons: string[];
   /** Node kinds to show. Empty means no kind filter. */
@@ -149,6 +151,7 @@ export interface GraphFilters {
 
 export const EMPTY_FILTERS: GraphFilters = {
   areas: [],
+  groups: [],
   persons: [],
   kinds: [],
   justForMe: false,
@@ -157,6 +160,7 @@ export const EMPTY_FILTERS: GraphFilters = {
 export function filtersActive(filters: GraphFilters): boolean {
   return (
     filters.areas.length > 0 ||
+    filters.groups.length > 0 ||
     filters.persons.length > 0 ||
     filters.kinds.length > 0 ||
     filters.justForMe
@@ -185,6 +189,16 @@ export function applyFilters(
     const list = parents.get(edge.to) ?? [];
     list.push(edge.from);
     parents.set(edge.to, list);
+  }
+  // A tertiary family group's owner is its parent in the model
+  // (parentId, not an edge), so a visible group pulls its owner in
+  // as an ancestor — otherwise the group would draw with no owner.
+  for (const node of nodes) {
+    if (node.kind === "branch" && node.parentId) {
+      const list = parents.get(node.id) ?? [];
+      list.push(node.parentId);
+      parents.set(node.id, list);
+    }
   }
 
   const visible = new Set<string>();
@@ -221,6 +235,28 @@ export function applyFilters(
       .map((e) => byId.get(e.to))
       .filter((n): n is VaultNode => n !== undefined)) {
       visible.add(item.id);
+    }
+  }
+
+  // Family group filter: the group, its people, and their items —
+  // the same shape as the area filter. Ancestors (below) pull in
+  // the group's owner through parentId.
+  for (const groupId of filters.groups) {
+    const group = byId.get(groupId);
+    if (!group || group.kind !== "branch") continue;
+    visible.add(group.id);
+    const people = edges
+      .filter((e) => e.from === groupId)
+      .map((e) => byId.get(e.to))
+      .filter((n): n is VaultNode => n !== undefined && n.kind === "person");
+    for (const person of people) {
+      visible.add(person.id);
+      for (const item of edges
+        .filter((e) => e.from === person.id)
+        .map((e) => byId.get(e.to))
+        .filter((n): n is VaultNode => n !== undefined)) {
+        visible.add(item.id);
+      }
     }
   }
 
@@ -303,6 +339,19 @@ export interface PlacedNode {
  * under one area only. Nodes with no parent in the drawn set
  * (orphans) go on an outer ring.
  *
+ * Tertiary family groups (a branch owned by a person): the group
+ * node sits just outside its owner, and its people ring around it
+ * on the same growing circle a crowded area uses, centred on the
+ * group node. A person in a group is placed once, on their first
+ * group — group membership wins over top-level areas for placement.
+ *
+ * People with no area are gathered near their relationships (see
+ * gatheredNoAreaAngles): at the mean angle of their placed
+ * connections, or the midpoint of the largest gap between placed
+ * people, or the old even spread when nobody is placed yet — so an
+ * unconnected person sits near the cluster, not diametrically
+ * opposite it on a long line.
+ *
  * Connected groups stay together: people are ordered around the
  * ring by their relationship clusters (see personClusterOrder), so
  * people linked by relationships — or by a shared memory or event —
@@ -316,6 +365,122 @@ export interface PlacedNode {
  */
 function nodeNum(id: string): number {
   return Number(id.replace(/^n/, "")) || 0;
+}
+
+/**
+ * Angles for people with no area, gathered near their relationships
+ * instead of spread evenly round the full circle.
+ *
+ * The rule, in cluster order, one person at a time:
+ * - When a connected person is already placed — a relationship
+ *   either way, or a co-owner of a shared memory or event — the
+ *   person sits at the circular mean of their placed connections'
+ *   angles, nudged round in minimum steps until no placed person
+ *   is closer than one person node plus the visible clearance.
+ *   So a Jade-like person sits near the cluster, not diametrically
+ *   opposite it on a long line.
+ * - When nobody they are connected to is placed yet, they sit at
+ *   the midpoint of the largest angular gap between placed people
+ *   — out of the way, not on top of anyone.
+ * - When nobody is placed at all yet, the old even spread round
+ *   the full circle, in cluster order — so linked pairs still sit
+ *   next to each other when the whole vault has no areas.
+ *
+ * `placedAngles` starts with the angles of the people already
+ * placed (area people, by atan2 of their position) and gains each
+ * no-area person's angle as they are placed, so later people can
+ * anchor to them. Deterministic: cluster order, lowest id first
+ * among equal choices, no randomness.
+ */
+export function gatheredNoAreaAngles(
+  noAreaPeople: VaultNode[],
+  placedAngles: Map<string, number>,
+  relationships: Relationship[],
+  edges: Edge[],
+): Map<string, number> {
+  const minStep =
+    2 * Math.asin(minNodeDistance("person", "person") / 2 / 560);
+  const out = new Map<string, number>();
+  // Connected people, either way: relationships, and co-owners of
+  // a shared memory or event.
+  const connected = (personId: string): string[] => {
+    const out: string[] = [];
+    for (const r of relationships) {
+      if (r.fromId === personId) out.push(r.toId);
+      else if (r.toId === personId) out.push(r.fromId);
+    }
+    const ownersByItem = new Map<string, string[]>();
+    for (const e of edges) {
+      const list = ownersByItem.get(e.to) ?? [];
+      list.push(e.from);
+      ownersByItem.set(e.to, list);
+    }
+    for (const owners of ownersByItem.values()) {
+      if (!owners.includes(personId)) continue;
+      for (const owner of owners) {
+        if (owner !== personId) out.push(owner);
+      }
+    }
+    return [...new Set(out)];
+  };
+  noAreaPeople.forEach((person, indexInNoArea) => {
+    const neighbours = connected(person.id)
+      .map((id) => placedAngles.get(id))
+      .filter((a): a is number => a !== undefined);
+    let angle: number;
+    if (neighbours.length > 0) {
+      // Circular mean, so angles either side of the wrap-around
+      // still average correctly. Opposite neighbours cancel out;
+      // fall back to halfway round from the first.
+      let sumX = 0;
+      let sumY = 0;
+      for (const a of neighbours) {
+        sumX += Math.cos(a);
+        sumY += Math.sin(a);
+      }
+      angle =
+        Math.hypot(sumX, sumY) < 0.01
+          ? neighbours[0] + Math.PI / 2
+          : Math.atan2(sumY, sumX);
+    } else if (placedAngles.size > 0) {
+      const sorted = [...placedAngles.values()].sort((a, b) => a - b);
+      let bestGap = -1;
+      let bestMid = -Math.PI / 2;
+      for (let i = 0; i < sorted.length; i++) {
+        const a = sorted[i];
+        const b = sorted[(i + 1) % sorted.length] + (i === sorted.length - 1 ? 2 * Math.PI : 0);
+        const gap = b - a;
+        if (gap > bestGap) {
+          bestGap = gap;
+          bestMid = a + gap / 2;
+        }
+      }
+      angle = bestMid;
+    } else {
+      angle =
+        (2 * Math.PI * indexInNoArea) / Math.max(noAreaPeople.length, 1) -
+        Math.PI / 2;
+    }
+    // Nudge round until no placed person is closer than one node
+    // plus the visible clearance — the same minimum step the area
+    // wedge uses. Capped, so a pathological vault still finishes.
+    for (let guard = 0; guard < 40; guard++) {
+      let tooClose = false;
+      for (const placed of placedAngles.values()) {
+        if (angularDistance(angle, placed) < minStep - 1e-9) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (!tooClose) break;
+      angle += minStep;
+    }
+    // Keep the angle in range for the callers that compare it.
+    angle = ((angle + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
+    out.set(person.id, angle);
+    placedAngles.set(person.id, angle);
+  });
+  return out;
 }
 
 /** Smallest circular distance between two angles, in radians. */
@@ -628,6 +793,11 @@ export function layoutGraph(
   }
 
   const branches = nodes.filter((n) => n.kind === "branch");
+  // Top-level areas ring the centre; tertiary family groups hang
+  // off their owner person instead, so they get no canvas angle
+  // here — they are placed with their owner, below.
+  const topBranches = branches.filter((b) => b.parentId === undefined);
+  const groups = branches.filter((b) => b.parentId !== undefined);
   const people = nodes.filter((n) => n.kind === "person");
   // Order people by their connected groups first: relationship
   // clusters and shared-memory co-owners sit together around the
@@ -636,8 +806,22 @@ export function layoutGraph(
   const clusterRank = new Map(
     clusterOrdered.map((p, i) => [p.id, i]),
   );
+  // People with no top-level area and in no family group: the
+  // gathered rule below places them near their relationships
+  // instead of spreading them evenly round the ring. Group members
+  // are placed with their group, so they are not no-area people
+  // even when they have no top-level area.
+  const groupMemberIds = new Set<string>();
+  for (const group of groups) {
+    for (const m of childrenOf(group.id)) {
+      if (m.kind === "person") groupMemberIds.add(m.id);
+    }
+  }
   const noAreaPeople = people.filter(
-    (p) => parentsOf(p.id).filter((n) => n.kind === "branch").length === 0,
+    (p) =>
+      parentsOf(p.id).filter(
+        (n) => n.kind === "branch" && n.parentId === undefined,
+      ).length === 0 && !groupMemberIds.has(p.id),
   );
   // Angles of the people without an area, in cluster order — the
   // areas are placed in the gaps between them, below.
@@ -678,7 +862,7 @@ export function layoutGraph(
     });
   const branchAngle = new Map<string, number>();
   const chosenAngles = chooseBranchAngles(
-    branches.length,
+    topBranches.length,
     noAreaAngles,
     noAreaRelSegments,
   );
@@ -695,7 +879,7 @@ export function layoutGraph(
     string,
     { peopleRadius: number; areaRadius: number; people: VaultNode[] }
   >();
-  for (const branch of branches) {
+  for (const branch of topBranches) {
     const inArea = childrenOf(branch.id)
       .filter((n) => n.kind === "person")
       .sort(
@@ -713,7 +897,7 @@ export function layoutGraph(
       });
     }
   }
-  branches.forEach((branch, i) => {
+  topBranches.forEach((branch, i) => {
     const angle = chosenAngles[i];
     branchAngle.set(branch.id, angle);
     const crowd = areaCrowd.get(branch.id);
@@ -734,7 +918,7 @@ export function layoutGraph(
     string,
     { cx: number; cy: number; angle: number; radius: number }
   >();
-  for (const branch of [...branches].sort(
+  for (const branch of [...topBranches].sort(
     (a, b) => nodeNum(a.id) - nodeNum(b.id),
   )) {
     const crowd = areaCrowd.get(branch.id);
@@ -753,42 +937,122 @@ export function layoutGraph(
     });
   }
 
+  /**
+   * Where a person with top-level areas stands: the average angle
+   * of their areas, spread among the people sharing their first
+   * area — or their crowded-area circle spot when they are in one.
+   * The spread grows with headcount so neighbours stay at least
+   * one person node plus the visible clearance apart (116 units,
+   * about 0.21 rad at radius 560); within an area, people are
+   * ordered by their connected group, so linked people sit next to
+   * each other. Pulled out of the loop below so the gathered
+   * no-area angles can be worked out from the same positions the
+   * loop uses.
+   */
+  function positionForAreas(person: VaultNode): {
+    x: number;
+    y: number;
+    angle: number;
+  } {
+    const areas = parentsOf(person.id).filter(
+      (n) => n.kind === "branch" && n.parentId === undefined,
+    );
+    const spot = crowdedSpot.get(person.id);
+    if (spot) {
+      return {
+        angle: spot.angle,
+        x: spot.cx + Math.cos(spot.angle) * spot.radius,
+        y: spot.cy + Math.sin(spot.angle) * spot.radius,
+      };
+    }
+    const angles = areas
+      .map((a) => branchAngle.get(a.id))
+      .filter((a): a is number => a !== undefined);
+    const siblings =
+      areas.length > 0
+        ? childrenOf(areas[0].id)
+            .filter((n) => n.kind === "person")
+            .sort(
+              (a, b) =>
+                (clusterRank.get(a.id) ?? 0) - (clusterRank.get(b.id) ?? 0),
+            )
+        : [];
+    const indexInArea = siblings.findIndex((s) => s.id === person.id);
+    const baseAngle = angles.reduce((sum, a) => sum + a, 0) / angles.length;
+    const minStep =
+      2 * Math.asin(minNodeDistance("person", "person") / 2 / 560);
+    const spread =
+      siblings.length > 1
+        ? Math.max(0.9, (siblings.length - 1) * minStep)
+        : 0;
+    const pAngle =
+      baseAngle +
+      (siblings.length > 1
+        ? (indexInArea / (siblings.length - 1) - 0.5) * spread
+        : 0);
+    return { angle: pAngle, x: Math.cos(pAngle) * 560, y: Math.sin(pAngle) * 560 };
+  }
+
+  // Gathered no-area angles, worked out before anyone is placed:
+  // a person with no area sits near their relationships instead of
+  // spread evenly round the full circle (see
+  // gatheredNoAreaAngles). Area people's angles seed it, so a
+  // no-area person anchors to the cluster they are actually linked
+  // to; group members are not in it — they are placed with their
+  // group, below.
+  const placedAngles = new Map<string, number>();
+  for (const person of people) {
+    if (groupMemberIds.has(person.id)) continue;
+    if (
+      parentsOf(person.id).some(
+        (n) => n.kind === "branch" && n.parentId === undefined,
+      )
+    ) {
+      const pos = positionForAreas(person);
+      placedAngles.set(person.id, Math.atan2(pos.y, pos.x));
+    }
+  }
+  const gatheredAngleById = gatheredNoAreaAngles(
+    [...noAreaPeople].sort(
+      (a, b) =>
+        (clusterRank.get(a.id) ?? 0) - (clusterRank.get(b.id) ?? 0),
+    ),
+    placedAngles,
+    relationships,
+    edges,
+  );
+
   // People: one placement each, at the average angle of their areas
   // (a person in one area sits at that area's angle; a person in
   // two areas sits between them, with an edge to each).
   // Items shared between two or more people (and not the centre
   // node) are placed later, between their owners — see below.
   const sharedItems = new Map<string, VaultNode>();
+  // Group members are placed with their group, after this loop —
+  // a person in a group is placed once, on their group's circle,
+  // even when they also belong to a top-level area.
+  const deferredGroupMembers: { groupId: string; person: VaultNode }[] = [];
   for (const person of people) {
-    const areas = parentsOf(person.id).filter((n) => n.kind === "branch");
+    const personGroups = parentsOf(person.id).filter(
+      (n) => n.kind === "branch" && n.parentId !== undefined,
+    );
+    if (personGroups.length > 0) {
+      const firstGroup = [...personGroups].sort(
+        (a, b) => nodeNum(a.id) - nodeNum(b.id),
+      )[0];
+      deferredGroupMembers.push({ groupId: firstGroup.id, person });
+      continue;
+    }
+    const areas = parentsOf(person.id).filter(
+      (n) => n.kind === "branch" && n.parentId === undefined,
+    );
     const angles = areas
       .map((a) => branchAngle.get(a.id))
       .filter((a): a is number => a !== undefined);
-    // Spread people sharing an area so they do not sit on top of
-    // each other. The spread is not fixed: it grows with the number
-    // of people in the area, so that neighbours are at least one
-    // node apart on the ring — plus the visible clearance, not just
-    // touching. A fixed ±0.45 rad spread squeezes
-    // thirteen people into 4.3° steps — about 42 units apart at
-    // radius 560, while a person node is 76 wide — so they piled
-    // on top of each other. The minimum step here is the angle
-    // whose chord at radius 560 is one person node plus the visible
-    // clearance (116 units): 2·asin(58/560) ≈ 0.21 rad. Within an area, people
-    // are ordered by their connected group, so linked people sit
-    // next to each other. People with no area are spread evenly
-    // around the ring, in cluster order, instead.
-    const siblings = areas.length > 0
-      ? childrenOf(areas[0].id)
-          .filter((n) => n.kind === "person")
-          .sort(
-            (a, b) =>
-              (clusterRank.get(a.id) ?? 0) - (clusterRank.get(b.id) ?? 0),
-          )
-      : [];
-    const indexInArea = siblings.findIndex((s) => s.id === person.id);
     // A person in a crowded area stands on their area's circle,
     // around the area node — not in a wedge around the canvas
-    // centre. Everyone else keeps the ring placement below.
+    // centre. Everyone else keeps the ring placement below; the
+    // wedge itself is worked out by positionForAreas, above.
     const spot = crowdedSpot.get(person.id);
     let pAngle: number;
     let px: number;
@@ -798,24 +1062,16 @@ export function layoutGraph(
       px = spot.cx + Math.cos(spot.angle) * spot.radius;
       py = spot.cy + Math.sin(spot.angle) * spot.radius;
     } else if (angles.length === 0) {
-      pAngle = noAreaAngleById.get(person.id) ?? -Math.PI / 2;
+      // No area: the gathered angle — near their relationships,
+      // not spread evenly round the circle.
+      pAngle = gatheredAngleById.get(person.id) ?? -Math.PI / 2;
       px = Math.cos(pAngle) * 560;
       py = Math.sin(pAngle) * 560;
     } else {
-      const baseAngle = angles.reduce((sum, a) => sum + a, 0) / angles.length;
-      const minStep =
-        2 * Math.asin(minNodeDistance("person", "person") / 2 / 560);
-      const spread =
-        siblings.length > 1
-          ? Math.max(0.9, (siblings.length - 1) * minStep)
-          : 0;
-      pAngle =
-        baseAngle +
-        (siblings.length > 1
-          ? (indexInArea / (siblings.length - 1) - 0.5) * spread
-          : 0);
-      px = Math.cos(pAngle) * 560;
-      py = Math.sin(pAngle) * 560;
+      const pos = positionForAreas(person);
+      pAngle = pos.angle;
+      px = pos.x;
+      py = pos.y;
     }
     placed.set(person.id, { node: person, x: px, y: py });
 
@@ -878,6 +1134,110 @@ export function layoutGraph(
         y: Math.sin(iAngle) * 800,
       });
     });
+  }
+
+  // Tertiary family groups, placed after their owners: the group
+  // node sits just outside its owner person, and its people ring
+  // around it on the same growing circle a crowded area uses
+  // (crowdedAreaCircle: radius grows with headcount, floored at
+  // 240, capped at 480), centred on the group node, in cluster
+  // order. The owner stays outside the ring: the group node stands
+  // one ring radius plus a visible gap beyond the owner, along the
+  // owner's direction from the canvas centre. A person in two
+  // groups is placed once, on their first group in id order (the
+  // deferral above); their other groups still draw an edge to them.
+  // With more than about 13 members the far side of the ring can
+  // pass the canvas clamp (1200) — repulsion pulls it back in, as
+  // it does for any over-crowded ring. Items of group members ring
+  // their person 200 units out, centred on the outward direction
+  // from the group node, exactly like items of people in a crowded
+  // area. Groups are placed in passes so an owner who is
+  // themselves a member of another group is placed first; whatever
+  // is left (owner filtered out, or a circular ownership chain)
+  // falls back to the 280 ring, so the group is still reachable.
+  const placeGroup = (group: VaultNode, useOwner: boolean) => {
+    const members = deferredGroupMembers
+      .filter((d) => d.groupId === group.id)
+      .map((d) => d.person)
+      .sort(
+        (a, b) =>
+          (clusterRank.get(a.id) ?? 0) - (clusterRank.get(b.id) ?? 0),
+      );
+    const circle = crowdedAreaCircle(members.length);
+    const ownerPos =
+      useOwner && group.parentId ? placed.get(group.parentId) : undefined;
+    let gx: number;
+    let gy: number;
+    let outward: number;
+    if (ownerPos) {
+      outward = Math.atan2(ownerPos.y, ownerPos.x);
+      const dist = circle.peopleRadius + 100;
+      gx = ownerPos.x + Math.cos(outward) * dist;
+      gy = ownerPos.y + Math.sin(outward) * dist;
+    } else {
+      const k = pendingGroups.findIndex((g) => g.id === group.id);
+      outward =
+        (2 * Math.PI * k) / Math.max(pendingGroups.length, 1) -
+        Math.PI / 2 +
+        Math.PI / 7;
+      gx = Math.cos(outward) * 280;
+      gy = Math.sin(outward) * 280;
+    }
+    placed.set(group.id, { node: group, x: gx, y: gy });
+    members.forEach((person, i) => {
+      const angle = outward + (2 * Math.PI * i) / Math.max(members.length, 1);
+      const px = gx + Math.cos(angle) * circle.peopleRadius;
+      const py = gy + Math.sin(angle) * circle.peopleRadius;
+      placed.set(person.id, { node: person, x: px, y: py });
+      const spot = { cx: gx, cy: gy, angle, radius: circle.peopleRadius };
+      // This person's single-owner items ring them, as in a crowded
+      // area. Shared items are deferred to the shared-items block.
+      const items = childrenOf(person.id).filter((item) => {
+        const owners = parentsOf(item.id).filter(
+          (n) => n.kind === "centre" || n.kind === "person",
+        );
+        if (owners.some((n) => n.kind === "centre")) return false;
+        const personOwners = owners.filter((n) => n.kind === "person");
+        if (personOwners.length > 1) {
+          sharedItems.set(item.id, item);
+          return false;
+        }
+        return true;
+      });
+      items.forEach((item, k) => {
+        const itemStep =
+          2 * Math.asin(minNodeDistance("memory", "memory") / 2 / 200);
+        const itemSpread =
+          items.length > 1 ? Math.max(0.5, (items.length - 1) * itemStep) : 0;
+        const iAngle =
+          spot.angle +
+          (items.length > 1 ? (k / (items.length - 1) - 0.5) * itemSpread : 0);
+        placed.set(item.id, {
+          node: item,
+          x: px + Math.cos(iAngle) * 200,
+          y: py + Math.sin(iAngle) * 200,
+        });
+      });
+    });
+  };
+  const pendingGroups = [...groups].sort(
+    (a, b) => nodeNum(a.id) - nodeNum(b.id),
+  );
+  let madeProgress = true;
+  while (pendingGroups.length > 0 && madeProgress) {
+    madeProgress = false;
+    for (let i = pendingGroups.length - 1; i >= 0; i--) {
+      const group = pendingGroups[i];
+      if (group.parentId && placed.has(group.parentId)) {
+        placeGroup(group, true);
+        pendingGroups.splice(i, 1);
+        madeProgress = true;
+      }
+    }
+  }
+  for (const group of [...pendingGroups]) {
+    placeGroup(group, false);
+    pendingGroups.splice(pendingGroups.indexOf(group), 1);
   }
 
   // Items shared between two or more people (and not the centre

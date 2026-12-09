@@ -32,7 +32,7 @@
  * be opened; the app says so on the export screen.
  *
  * The file is written to the app's documents folder and handed to
- * the system share sheet (see HomeScreen), so the user chooses
+ * the system share sheet (see SettingsScreen), so the user chooses
  * where it goes — Files, Drive, email, wherever. Nothing is
  * uploaded by the app itself.
  */
