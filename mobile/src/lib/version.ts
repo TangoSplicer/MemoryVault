@@ -5,4 +5,4 @@
  * this together with the version in app.json and package.json — the
  * smoke test checks all three agree.
  */
-export const APP_VERSION = "0.4.0";
+export const APP_VERSION = "0.5.0";
