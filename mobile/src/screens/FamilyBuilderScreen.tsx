@@ -15,6 +15,7 @@ import {
 } from "../lib/family";
 import { ukToISO } from "../lib/dates";
 import { PersonPicker } from "../components/PersonPicker";
+import { SelectDropdown } from "../components/SelectDropdown";
 
 /**
  * Add family — the family-tree builder.
@@ -232,20 +233,15 @@ export function FamilyBuilderScreen({ focalId: initialFocalId, onDone, onOpenPer
   }
 
   return (
-    <ScrollView style={styles.root} contentContainerStyle={styles.content}>
+    <View style={styles.root}>
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
       <Text style={styles.title}>Add family</Text>
       <Text style={styles.body}>
         Add the people around someone, with their relationships, in
-        one place — instead of one person at a time and then a
-        separate relationship for each. Everyone you add here joins
-        the family tree.
+        one place. Everyone you add here joins the family tree.
       </Text>
 
       <Text style={styles.section}>Around who?</Text>
-      <Text style={styles.body}>
-        The family is built out from this person. It starts with you
-        as the centre node, but you can build around anyone.
-      </Text>
       <PersonPicker
         people={people}
         selectedIds={[focalId]}
@@ -260,36 +256,25 @@ export function FamilyBuilderScreen({ focalId: initialFocalId, onDone, onOpenPer
         <>
           <Text style={styles.section}>Into which areas and family groups?</Text>
           <Text style={styles.body}>
-            People you add here go into these areas and family groups
-            — starting with {focal.title}&apos;s own. Tap to change
-            them for this session.
+            People added here go into these — starting with{" "}
+            {focal.title}&apos;s own.
           </Text>
-          <View style={styles.chipRow}>
-            {branches.map((branch) => {
-              const on = sessionAreaIds.includes(branch.id);
-              const label = vaultStore.isFamilyGroup(branch)
-                ? `${branch.title} (family)`
-                : branch.title;
-              return (
-                <TouchableOpacity
-                  key={branch.id}
-                  accessibilityLabel={
-                    on
-                      ? `${label}, selected for this session`
-                      : `Add new family to ${label}`
-                  }
-                  accessibilityRole="button"
-                  onPress={() => toggleSessionArea(branch.id)}
-                  style={[styles.chip, on ? styles.chipOn : undefined]}
-                >
-                  <Text style={styles.chipText}>
-                    {on ? "✓ " : ""}
-                    {label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
+          <SelectDropdown
+            placeholder="Pick areas or families…"
+            label="Pick areas or families for this session"
+            value=""
+            onSelect={() => {}}
+            searchable
+            multi
+            values={sessionAreaIds}
+            onToggle={toggleSessionArea}
+            options={branches.map((b) => ({
+              value: b.id,
+              label: vaultStore.isFamilyGroup(b)
+                ? `${b.title} (family)`
+                : b.title,
+            }))}
+          />
         </>
       ) : null}
 
@@ -446,19 +431,32 @@ export function FamilyBuilderScreen({ focalId: initialFocalId, onDone, onOpenPer
         </>
       ) : null}
 
-      <TouchableOpacity
-        accessibilityLabel="Done adding family"
-        accessibilityRole="button"
-        onPress={onDone}
-        style={styles.doneButton}
-      >
-        <Text style={styles.doneText}>Done</Text>
-      </TouchableOpacity>
-    </ScrollView>
+      </ScrollView>
+      {/* Done sits in a fixed row at the bottom, always reachable —
+          the old layout buried it below all eight slots and the
+          session list, so finishing meant scrolling past
+          everything. */}
+      <View style={styles.actionRow}>
+        <TouchableOpacity
+          accessibilityLabel="Done adding family"
+          accessibilityRole="button"
+          onPress={onDone}
+          style={[styles.doneButton, styles.actionButton]}
+        >
+          <Text style={styles.doneText}>Done</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  actionButton: { flex: 1, marginTop: 0 },
+  actionRow: {
+    flexDirection: "row",
+    padding: 16,
+    paddingTop: 8,
+  },
   addButton: {
     alignItems: "center",
     backgroundColor: "#2A4A7F",
@@ -513,6 +511,7 @@ const styles = StyleSheet.create({
   removeButton: { minHeight: 44, justifyContent: "center", marginTop: 4 },
   removeText: { color: "#E8836B", fontSize: 14 },
   root: { flex: 1 },
+  scroll: { flex: 1 },
   section: { color: "#FFFFFF", fontSize: 14, fontWeight: "600", marginTop: 20 },
   slotBody: { padding: 4 },
   slotBox: {

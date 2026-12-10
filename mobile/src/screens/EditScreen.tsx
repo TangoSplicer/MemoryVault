@@ -187,8 +187,14 @@ export function EditScreen({ nodeId, ownerId, onDone, onDeleted }: Props) {
     );
   }
 
+  // Save and Cancel sit in a fixed row at the bottom, always
+  // reachable — the old layout buried Save changes below the tags
+  // and above the Delete section, so a long form meant scrolling
+  // to save. The fields and the Delete section scroll above the
+  // row instead.
   return (
-    <ScrollView style={styles.root} contentContainerStyle={styles.content}>
+    <View style={styles.root}>
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
       <Text style={styles.title}>Edit {kindLabel}</Text>
       <Text style={styles.body}>
         {shared
@@ -255,9 +261,7 @@ export function EditScreen({ nodeId, ownerId, onDone, onDeleted }: Props) {
             </Text>
           </TouchableOpacity>
           <Text style={styles.body}>
-            Optional, off by default. Shown in the app on the day — it is
-            not a system notification yet, so nothing will pop up while
-            the app is closed.
+            Shown in the app on the day — not a system notification yet.
           </Text>
         </>
       ) : null}
@@ -282,9 +286,7 @@ export function EditScreen({ nodeId, ownerId, onDone, onDeleted }: Props) {
             </Text>
           </TouchableOpacity>
           <Text style={styles.body}>
-            For a birthday or anniversary: one event, every year on this
-            day. With Notify me on, it shows in Due today every year on
-            that day.
+            One event, every year on this day.
           </Text>
         </>
       ) : null}
@@ -301,9 +303,8 @@ export function EditScreen({ nodeId, ownerId, onDone, onDeleted }: Props) {
         <>
           <Text style={styles.label}>Tags</Text>
           <Text style={styles.body}>
-            A light way to group memories — holiday, firsts, funny. Tags
-            are yours to type; nothing is pre-filled. Search picks them
-            up.
+            A light way to group memories — tags are yours to type;
+            nothing is pre-filled. Search picks them up.
           </Text>
           <View style={styles.chipRow}>
             {tags.length === 0 ? (
@@ -348,23 +349,6 @@ export function EditScreen({ nodeId, ownerId, onDone, onDeleted }: Props) {
           {error}
         </Text>
       ) : null}
-
-      <TouchableOpacity
-        accessibilityLabel="Save changes"
-        accessibilityRole="button"
-        onPress={save}
-        style={styles.button}
-      >
-        <Text style={styles.buttonText}>Save changes</Text>
-      </TouchableOpacity>
-      <TouchableOpacity
-        accessibilityLabel="Cancel, don't save changes"
-        accessibilityRole="button"
-        onPress={onDone}
-        style={styles.cancelButton}
-      >
-        <Text style={styles.cancelText}>Cancel</Text>
-      </TouchableOpacity>
 
       <Text style={styles.label}>Delete</Text>
       {unlinked !== "" ? (
@@ -437,11 +421,36 @@ export function EditScreen({ nodeId, ownerId, onDone, onDeleted }: Props) {
           </TouchableOpacity>
         </View>
       )}
-    </ScrollView>
+      </ScrollView>
+      <View style={styles.actionRow}>
+        <TouchableOpacity
+          accessibilityLabel="Save changes"
+          accessibilityRole="button"
+          onPress={save}
+          style={[styles.button, styles.actionButton]}
+        >
+          <Text style={styles.buttonText}>Save changes</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          accessibilityLabel="Cancel, don't save changes"
+          accessibilityRole="button"
+          onPress={onDone}
+          style={styles.cancelButton}
+        >
+          <Text style={styles.cancelText}>Cancel</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  actionButton: { flex: 1, marginRight: 8, marginTop: 0 },
+  actionRow: {
+    flexDirection: "row",
+    padding: 16,
+    paddingTop: 8,
+  },
   body: { color: "#9AA7BD", fontSize: 14, marginTop: 4 },
   button: {
     alignItems: "center",
@@ -500,6 +509,7 @@ const styles = StyleSheet.create({
   },
   removeText: { color: "#FFFFFF", fontSize: 18, fontWeight: "700" },
   root: { flex: 1 },
+  scroll: { flex: 1 },
   tagChip: {
     alignItems: "center",
     backgroundColor: "#2A4A7F",

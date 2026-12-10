@@ -223,9 +223,8 @@ export function TodayScreen({
                   </View>
                 ))}
                 <Text style={styles.body}>
-                  These are shown here when you open the app. System
-                  notifications are not wired up yet — nothing will pop up
-                  while the app is closed.
+                  Shown here when you open the app — nothing pops up
+                  while the app is closed yet.
                 </Text>
               </>
             )}
@@ -250,9 +249,8 @@ export function TodayScreen({
             {quickOpen ? (
               <>
                 <Text style={styles.body}>
-                  One line, saved fast — pick who it is for, what it is,
-                  and a date if it needs one, then tidy it up below when
-                  you have a moment (link people, add a date). Text only — there is no voice recording.
+                  One line, saved fast — tidy it up below when you have
+                  a moment. Text only — there is no voice recording.
                 </Text>
                 <TextInput
                   accessibilityLabel="Quick capture — one line about a memory"
@@ -420,11 +418,6 @@ export function TodayScreen({
                 0
               }
             >
-              <Text style={styles.body}>
-                Memories, events and things to remember attached directly
-                to you as the centre node — no person attached.
-              </Text>
-
               <View style={styles.sectionHeaderRow}>
                 <Text style={styles.section}>Things to remember</Text>
                 <TouchableOpacity
@@ -538,9 +531,8 @@ export function TodayScreen({
           >
             {onThisDay.length === 0 ? (
               <Text style={styles.body}>
-                Nothing from this day in past years yet. Only memories
-                with a happened date can appear here — add a happened
-                date to a memory and it will show on its anniversary.
+                Nothing from this day in past years yet — only memories
+                with a happened date appear here.
               </Text>
             ) : (
               onThisDay.map(({ memory, year, owners }) => (

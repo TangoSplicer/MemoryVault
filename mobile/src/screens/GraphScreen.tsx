@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   PanResponder,
   ScrollView,
@@ -6,22 +6,32 @@ import {
   Text,
   TouchableOpacity,
   View,
-  useWindowDimensions,
 } from "react-native";
 import { vaultStore } from "../lib/store";
 import { isoToUK } from "../lib/dates";
 import { PersonPicker } from "../components/PersonPicker";
 import { SelectDropdown } from "../components/SelectDropdown";
+import { Minimap } from "../components/Minimap";
 import {
   AREA_SUGGESTIONS,
   EMPTY_FILTERS,
+  FOCUS_ZOOM,
+  ITEM_ZOOM,
   NODE_SIZE,
+  NOTE_ZOOM,
   REL_LABEL_ZOOM,
+  applyCollapse,
   applyFilters,
   clampZoom,
   filtersActive,
+  fitView,
+  focusTargetForFilters,
+  layoutCluster,
   layoutGraph,
+  layoutHierarchy,
+  neighbourhoodIds,
   relationshipEdgesFor,
+  shouldShowNodeKind,
   type GraphFilters,
 } from "../lib/graph";
 import type { NodeKind, VaultNode } from "../lib/types";
@@ -79,7 +89,6 @@ interface Props {
 }
 
 export function GraphScreen({ onOpenPerson, onOpenHome, initialFilters }: Props) {
-  const { width } = useWindowDimensions();
   const [scale, setScale] = useState(1);
   const [translate, setTranslate] = useState({ x: 0, y: 0 });
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -88,6 +97,24 @@ export function GraphScreen({ onOpenPerson, onOpenHome, initialFilters }: Props)
     initialFilters ?? EMPTY_FILTERS,
   );
   const [labelsFull, setLabelsFull] = useState(false);
+  // 0.5.0: layout switcher (radial is the default, as before),
+  // collapsible household clusters, focus / neighbourhood mode,
+  // and the canvas size for fit-to-view and the minimap.
+  type LayoutMode = "radial" | "hierarchy" | "cluster";
+  const [layoutMode, setLayoutMode] = useState<LayoutMode>("radial");
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set());
+  const [focusMode, setFocusMode] = useState<{
+    id: string;
+    hops: number;
+  } | null>(null);
+  const [viewSize, setViewSize] = useState({ w: 0, h: 0 });
+  // The opening view is set once, on mount: focus on a single
+  // filtered node, or fit the whole vault on screen. A ref guards
+  // it so panning away afterwards never snaps the view back.
+  const initialViewDone = useRef(false);
+  // Search-and-centre from the Person filter: re-centre only when
+  // the single picked person changes, not on every render.
+  const lastCentredPerson = useRef<string | null>(null);
 
   // Gesture state, kept in a ref so the pan responder always sees
   // the values from when the gesture started.
@@ -160,20 +187,56 @@ export function GraphScreen({ onOpenPerson, onOpenHome, initialFilters }: Props)
   const branches = vaultStore.topLevelBranches();
   const groups = vaultStore.familyGroups();
   const people = vaultStore.people();
+  const relationships = vaultStore.relationships();
   const filtered = applyFilters(allNodes, allEdges, filters);
-  const placed = layoutGraph(
+  // Collapsed households/areas first: the layout treats a
+  // collapsed group as one node — its members and their
+  // single-owner items are out of the layout entirely, and
+  // expanding re-runs it with everyone back in.
+  const collapsedView = applyCollapse(
     filtered.nodes,
     filtered.edges,
-    vaultStore.relationships(),
+    [...collapsedIds],
   );
+  const layoutFn =
+    layoutMode === "hierarchy"
+      ? layoutHierarchy
+      : layoutMode === "cluster"
+        ? layoutCluster
+        : layoutGraph;
+  const placed = layoutFn(collapsedView.nodes, collapsedView.edges, relationships);
   const placedById = new Map(placed.map((p) => [p.node.id, p]));
+  // Focus / neighbourhood mode: draw only the focus node and its
+  // connections (1 or 2 hops). Positions come from the full layout
+  // above, so they stay stable and "Back to whole graph" restores
+  // exactly what was there.
+  const focusIds = focusMode
+    ? neighbourhoodIds(
+        collapsedView.nodes,
+        collapsedView.edges,
+        relationships,
+        focusMode.id,
+        focusMode.hops,
+      )
+    : null;
+  const shownPlaced = placed.filter((p) => {
+    if (focusIds && !focusIds.has(p.node.id)) return false;
+    // Semantic zoom: items are hidden below ITEM_ZOOM (0.8×), so
+    // a zoomed-out vault reads as its structure.
+    return shouldShowNodeKind(p.node.kind, scale);
+  });
+  const shownIds = new Set(shownPlaced.map((p) => p.node.id));
+  const shownById = new Map(shownPlaced.map((p) => [p.node.id, p]));
+  const shownEdges = collapsedView.edges.filter(
+    (e) => shownIds.has(e.from) && shownIds.has(e.to),
+  );
   // Relationship edges are drawn separately from the structural
   // edges: only when both ends are shown, so filtering one person
   // out takes their relationship lines with them. They never affect
   // layout or filter ancestors.
   const relEdges = relationshipEdgesFor(
-    filtered.nodes,
-    vaultStore.relationships(),
+    shownPlaced.map((p) => p.node),
+    relationships,
   );
   // Relationship labels, rendered after the nodes (see below) so a
   // node disc can never hide one: a label whose midpoint lands on a
@@ -185,8 +248,8 @@ export function GraphScreen({ onOpenPerson, onOpenHome, initialFilters }: Props)
   const showRelLabels = scale >= REL_LABEL_ZOOM;
   const relLabels = showRelLabels
     ? relEdges.map((edge, i) => {
-    const from = placedById.get(edge.from);
-    const to = placedById.get(edge.to);
+    const from = shownById.get(edge.from);
+    const to = shownById.get(edge.to);
     if (!from || !to) return null;
     const midX = CENTRE + (from.x + to.x) / 2;
     const midY = CENTRE + (from.y + to.y) / 2;
@@ -214,7 +277,74 @@ export function GraphScreen({ onOpenPerson, onOpenHome, initialFilters }: Props)
     setScale(1);
     setTranslate({ x: 0, y: 0 });
     setSelectedId(centre ? centre.id : null);
+    setFocusMode(null);
   }
+
+  /** Fit the whole vault on screen, at the current layout. */
+  function fitToView() {
+    const fit = fitView(placed, viewSize.w, viewSize.h);
+    setScale(fit.scale);
+    setTranslate(fit.translate);
+  }
+
+  /** Jump the view so a canvas point is centred, keeping the zoom. */
+  function jumpTo(canvasX: number, canvasY: number) {
+    setTranslate({ x: -canvasX * scale, y: -canvasY * scale });
+  }
+
+  function toggleCollapse(branchId: string) {
+    setCollapsedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(branchId)) next.delete(branchId);
+      else next.add(branchId);
+      return next;
+    });
+  }
+
+  // Opening view, once per mount: a single filtered node (one
+  // group, area or person, from People or Search) is centred at
+  // 1.6× — that is the item-4 fix and search-and-centre in one.
+  // Otherwise the whole vault is fitted on screen, so the user
+  // lands on the vault instead of on the centre node alone.
+  // The ref guard means panning or zooming afterwards never snaps
+  // the view back.
+  useEffect(() => {
+    if (initialViewDone.current) return;
+    if (viewSize.w === 0 || viewSize.h === 0) return;
+    initialViewDone.current = true;
+    const target = focusTargetForFilters(placed, filters);
+    if (target) {
+      setSelectedId(target.nodeId);
+      setScale(target.scale);
+      setTranslate(target.translate);
+      return;
+    }
+    const fit = fitView(placed, viewSize.w, viewSize.h);
+    setScale(fit.scale);
+    setTranslate(fit.translate);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewSize]);
+
+  // Search-and-centre from the Person filter: picking exactly one
+  // person centres the Graph on them at 1.6×. Only when the picked
+  // person changes, so browsing the filter does not yank the view.
+  useEffect(() => {
+    if (!initialViewDone.current) return;
+    if (filters.persons.length === 1) {
+      const id = filters.persons[0];
+      if (lastCentredPerson.current === id) return;
+      lastCentredPerson.current = id;
+      const p = placedById.get(id);
+      if (p) {
+        setSelectedId(id);
+        setScale(FOCUS_ZOOM);
+        setTranslate({ x: -p.x * FOCUS_ZOOM, y: -p.y * FOCUS_ZOOM });
+      }
+    } else {
+      lastCentredPerson.current = null;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filters.persons]);
 
   function zoomBy(delta: number) {
     setScale((s) => clampZoom(s + delta));
@@ -333,11 +463,53 @@ export function GraphScreen({ onOpenPerson, onOpenHome, initialFilters }: Props)
           {filtersActive(filters) ? ` · ${activeCount} filter${activeCount === 1 ? "" : "s"} on` : ""}
         </Text>
         <Text style={styles.legend}>
-          Amber line = relationship · Labels show from 1.6× zoom · Tap a person to open their quick view
+          Amber line = relationship · Labels show from 1.6× zoom · Items show from 0.8× · Tap a person to open their quick view
         </Text>
       </View>
 
-      {/* Filter — one button, collapsed by default, to keep it tidy. */}
+      {/* Layout switcher — radial is the default, as before. */}
+      <View style={styles.layoutRow}>
+        <Text style={styles.layoutLabel}>Layout</Text>
+        {(["radial", "hierarchy", "cluster"] as const).map((mode) => (
+          <TouchableOpacity
+            key={mode}
+            accessibilityLabel={`Graph layout ${mode}`}
+            accessibilityRole="button"
+            onPress={() => setLayoutMode(mode)}
+            style={[
+              styles.layoutButton,
+              layoutMode === mode ? styles.layoutButtonOn : undefined,
+            ]}
+          >
+            <Text style={styles.layoutText}>
+              {mode === "radial"
+                ? "Radial"
+                : mode === "hierarchy"
+                  ? "Hierarchy"
+                  : "Cluster"}
+            </Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+
+      {/* Focus / neighbourhood mode banner. */}
+      {focusMode ? (
+        <View style={styles.focusBanner}>
+          <Text style={styles.focusText}>
+            Showing connections of{" "}
+            {vaultStore.node(focusMode.id)?.title ?? "someone"} ·{" "}
+            {focusMode.hops} {focusMode.hops === 1 ? "hop" : "hops"}
+          </Text>
+          <TouchableOpacity
+            accessibilityLabel="Back to whole graph"
+            accessibilityRole="button"
+            onPress={() => setFocusMode(null)}
+            style={styles.focusBackButton}
+          >
+            <Text style={styles.buttonText}>Back to whole graph</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
       <View style={styles.filterBar}>
         <TouchableOpacity
           accessibilityLabel={
@@ -491,7 +663,16 @@ export function GraphScreen({ onOpenPerson, onOpenHome, initialFilters }: Props)
       ) : null}
 
       {/* Canvas: pinch to zoom, drag to pan. */}
-      <View style={styles.canvasWrap} {...panResponder.panHandlers}>
+      <View
+        style={styles.canvasWrap}
+        onLayout={(evt) =>
+          setViewSize({
+            w: evt.nativeEvent.layout.width,
+            h: evt.nativeEvent.layout.height,
+          })
+        }
+        {...panResponder.panHandlers}
+      >
         <View
           style={[
             styles.canvas,
@@ -504,9 +685,9 @@ export function GraphScreen({ onOpenPerson, onOpenHome, initialFilters }: Props)
             },
           ]}
         >
-          {filtered.edges.map((edge, i) => {
-            const from = placedById.get(edge.from);
-            const to = placedById.get(edge.to);
+          {shownEdges.map((edge, i) => {
+            const from = shownById.get(edge.from);
+            const to = shownById.get(edge.to);
             if (!from || !to) return null;
             const x1 = CENTRE + from.x;
             const y1 = CENTRE + from.y;
@@ -536,8 +717,8 @@ export function GraphScreen({ onOpenPerson, onOpenHome, initialFilters }: Props)
               label — a label whose midpoint lands on a node used to
               come out truncated, e.g. "Dr" for "Daughter". */}
           {relEdges.map((edge, i) => {
-            const from = placedById.get(edge.from);
-            const to = placedById.get(edge.to);
+            const from = shownById.get(edge.from);
+            const to = shownById.get(edge.to);
             if (!from || !to) return null;
             const x1 = CENTRE + from.x;
             const y1 = CENTRE + from.y;
@@ -562,14 +743,25 @@ export function GraphScreen({ onOpenPerson, onOpenHome, initialFilters }: Props)
               />
             );
           })}
-          {placed.map(({ node, x, y }) => {
+          {shownPlaced.map(({ node, x, y }) => {
             const size = NODE_SIZE[node.kind];
             const isSelected = selectedId === node.id;
+            const isCollapsed = collapsedIds.has(node.id);
+            // A collapsed household/area shows its member count on
+            // the node itself, so it reads as one node with N
+            // people inside it, not as an empty area.
+            const memberCount = isCollapsed
+              ? vaultStore.peopleInBranch(node.id).length
+              : 0;
             const title = labelsFull
               ? node.title
               : node.title.length > 14
                 ? `${node.title.slice(0, 14)}…`
                 : node.title;
+            // Semantic zoom: at NOTE_ZOOM (2.5×) a node's note
+            // shows under its title — the last layer of detail.
+            const showNote =
+              scale >= NOTE_ZOOM && node.note !== "";
             return (
               <TouchableOpacity
                 key={node.id}
@@ -590,9 +782,16 @@ export function GraphScreen({ onOpenPerson, onOpenHome, initialFilters }: Props)
                 ]}
               >
                 <Text style={styles.nodeText} numberOfLines={labelsFull ? 3 : 2}>
-                  {title}
+                  {isCollapsed ? `${title} · ${memberCount}` : title}
                 </Text>
                 <Text style={styles.nodeKind}>{KIND_LABELS[node.kind]}</Text>
+                {showNote ? (
+                  <Text style={styles.nodeNote} numberOfLines={2}>
+                    {node.note.length > 40
+                      ? `${node.note.slice(0, 40)}…`
+                      : node.note}
+                  </Text>
+                ) : null}
               </TouchableOpacity>
             );
           })}
@@ -627,7 +826,27 @@ export function GraphScreen({ onOpenPerson, onOpenHome, initialFilters }: Props)
           >
             <Text style={styles.zoomText}>Reset</Text>
           </TouchableOpacity>
+          <TouchableOpacity
+            accessibilityLabel="Fit the whole vault on screen"
+            accessibilityRole="button"
+            onPress={fitToView}
+            style={styles.zoomButton}
+          >
+            <Text style={styles.zoomText}>Fit</Text>
+          </TouchableOpacity>
         </View>
+
+        {/* Minimap — one dot per node, tap to jump. */}
+        {placed.length > 1 && viewSize.w > 0 ? (
+          <Minimap
+            placed={placed}
+            viewWidth={viewSize.w}
+            viewHeight={viewSize.h}
+            scale={scale}
+            translate={translate}
+            onJump={jumpTo}
+          />
+        ) : null}
       </View>
 
       {/* Selected node detail — full title, always. */}
@@ -647,6 +866,42 @@ export function GraphScreen({ onOpenPerson, onOpenHome, initialFilters }: Props)
               >
                 <Text style={styles.buttonText}>Open quick view</Text>
               </TouchableOpacity>
+            ) : null}
+            {selected.kind === "branch" ? (
+              <TouchableOpacity
+                accessibilityLabel={
+                  collapsedIds.has(selected.id)
+                    ? `Expand ${selected.title}, show its people again`
+                    : `Collapse ${selected.title} to one node`
+                }
+                accessibilityRole="button"
+                onPress={() => toggleCollapse(selected.id)}
+                style={styles.button}
+              >
+                <Text style={styles.buttonText}>
+                  {collapsedIds.has(selected.id) ? "Expand" : "Collapse"}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+            {selected.kind === "person" ? (
+              <>
+                <TouchableOpacity
+                  accessibilityLabel={`Show only ${selected.title} and their connections, one step out`}
+                  accessibilityRole="button"
+                  onPress={() => setFocusMode({ id: selected.id, hops: 1 })}
+                  style={styles.button}
+                >
+                  <Text style={styles.buttonText}>Connections · 1 hop</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  accessibilityLabel={`Show only ${selected.title} and their connections, two steps out`}
+                  accessibilityRole="button"
+                  onPress={() => setFocusMode({ id: selected.id, hops: 2 })}
+                  style={styles.button}
+                >
+                  <Text style={styles.buttonText}>Connections · 2 hops</Text>
+                </TouchableOpacity>
+              </>
             ) : null}
             <TouchableOpacity
               accessibilityLabel="Focus on this node"
@@ -670,7 +925,8 @@ export function GraphScreen({ onOpenPerson, onOpenHome, initialFilters }: Props)
         <Text style={[styles.body, styles.hint]}>
           Drag to pan, pinch to zoom. Tap a node to see it — tap a person
           to open their quick view. Relationship labels appear when you
-          zoom in to 1.6× or more.
+          zoom in to 1.6× or more. Fit shows the whole vault; the map
+          in the corner jumps to any part of it.
         </Text>
       )}
     </View>
@@ -795,6 +1051,42 @@ const styles = StyleSheet.create({
     position: "absolute",
   },
   nodeKind: { color: "#D5DEEC", fontSize: 10, marginTop: 2 },
+  focusBackButton: {
+    backgroundColor: "#2A4A7F",
+    borderRadius: 12,
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 16,
+  },
+  focusBanner: {
+    alignItems: "center",
+    backgroundColor: "#10182A",
+    borderRadius: 12,
+    flexDirection: "row",
+    justifyContent: "space-between",
+    marginHorizontal: 16,
+    marginTop: 8,
+    padding: 12,
+  },
+  focusText: { color: "#FFFFFF", fontSize: 14, flex: 1, marginRight: 8 },
+  layoutButton: {
+    backgroundColor: "#10182A",
+    borderRadius: 12,
+    marginLeft: 8,
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 14,
+  },
+  layoutButtonOn: { backgroundColor: "#2A4A7F" },
+  layoutLabel: { color: "#9AA7BD", fontSize: 14, fontWeight: "600" },
+  layoutRow: {
+    alignItems: "center",
+    flexDirection: "row",
+    paddingHorizontal: 16,
+    paddingTop: 8,
+  },
+  layoutText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
+  nodeNote: { color: "#D5DEEC", fontSize: 10, marginTop: 2, textAlign: "center" },
   nodeText: {
     color: "#FFFFFF",
     fontSize: 12,

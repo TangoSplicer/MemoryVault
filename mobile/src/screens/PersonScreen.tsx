@@ -52,6 +52,7 @@ function Section({
   renderItem,
   renderRow,
   onEditItem,
+  hideTitle,
 }: {
   title: string;
   items: VaultNode[];
@@ -67,11 +68,21 @@ function Section({
   renderRow?: (item: VaultNode) => ReactNode;
   /** Optional Edit button on plain rows (events and reminders). */
   onEditItem?: (item: VaultNode) => void;
+  /**
+   * Hide the section's own title — used when the section sits
+   * inside an Accordion that already shows the title and count,
+   * so the heading does not appear twice. The + Add button stays.
+   */
+  hideTitle?: boolean;
 }) {
   return (
     <View>
       <View style={styles.sectionHeader}>
-        <Text style={styles.section}>{title}</Text>
+        {hideTitle ? (
+          <View style={{ flex: 1 }} />
+        ) : (
+          <Text style={styles.section}>{title}</Text>
+        )}
         <TouchableOpacity
           accessibilityLabel={addLabel}
           accessibilityRole="button"
@@ -393,16 +404,17 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
 
       {/* Birth and death dates — shown on the family tree as
           years ("b. 1990", "d. 2020") and used to order siblings
-          by age. Either can be left blank. */}
-      <Text style={styles.section}>Born and died</Text>
-      <Text style={styles.body}>
-        {person.birthDate
-          ? `Born ${isoToUK(person.birthDate ?? "")}`
-          : "No birth date recorded"}
-        {person.deathDate
-          ? ` · Died ${isoToUK(person.deathDate ?? "")}`
-          : ""}
-      </Text>
+          by age. Either can be left blank. Collapsed into an
+          accordion: the summary line says what is recorded, and
+          the two inputs and Save only show when it is opened. */}
+      <Accordion
+        title={`Born and died — ${
+          person.birthDate
+            ? `Born ${isoToUK(person.birthDate ?? "")}`
+            : "No birth date"
+        }${person.deathDate ? ` · Died ${isoToUK(person.deathDate ?? "")}` : ""}`}
+        hasSomething={person.birthDate !== "" || person.deathDate !== ""}
+      >
       <TextInput
         accessibilityLabel="Birth date, day month year"
         onChangeText={(text) => {
@@ -439,6 +451,7 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
       {datesSaved ? (
         <Text style={styles.body}>Dates saved.</Text>
       ) : null}
+      </Accordion>
 
       {/* Areas — add this person to an area after they were created,
           or take them out of one. The area picker at creation is not
@@ -447,37 +460,26 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
       <Text style={styles.section}>Areas</Text>
       {vaultStore.topLevelBranches().length === 0 ? (
         <Text style={styles.body}>
-          No areas yet — add one from People first, then tap it here to
-          put {person.title} under it.
+          No areas yet — add one from People first.
         </Text>
       ) : (
         <>
-          <Text style={styles.body}>
-            Tap an area to add or remove {person.title} from it.
-          </Text>
-          <View style={styles.chipRow}>
-            {vaultStore.topLevelBranches().map((branch) => {
-              const on = areas.some((a) => a.id === branch.id);
-              return (
-                <TouchableOpacity
-                  key={branch.id}
-                  accessibilityLabel={
-                    on
-                      ? `Remove ${person.title} from ${branch.title}`
-                      : `Add ${person.title} to ${branch.title}`
-                  }
-                  accessibilityRole="button"
-                  onPress={() => togglePersonArea(branch.id)}
-                  style={[styles.chip, on ? styles.chipOn : undefined]}
-                >
-                  <Text style={styles.chipText}>
-                    {on ? "✓ " : ""}
-                    {branch.title}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
+          <SelectDropdown
+            placeholder="No areas — pick areas…"
+            label="Pick areas for this person"
+            value=""
+            onSelect={() => {}}
+            searchable
+            multi
+            values={areas
+              .filter((a) => !vaultStore.isFamilyGroup(a))
+              .map((a) => a.id)}
+            onToggle={(id) => togglePersonArea(id)}
+            options={vaultStore.topLevelBranches().map((b) => ({
+              value: b.id,
+              label: b.title,
+            }))}
+          />
           {areaError !== "" ? (
             <Text style={styles.errorText}>{areaError}</Text>
           ) : null}
@@ -583,34 +585,20 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
         })
       )}
       {vaultStore.familyGroups().length > 0 ? (
-        <>
-          <Text style={styles.body}>
-            Tap a family group to add or remove {person.title} from it.
-          </Text>
-          <View style={styles.chipRow}>
-            {vaultStore.familyGroups().map((group) => {
-              const on = memberGroups.some((g) => g.id === group.id);
-              return (
-                <TouchableOpacity
-                  key={group.id}
-                  accessibilityLabel={
-                    on
-                      ? `Remove ${person.title} from ${group.title}`
-                      : `Add ${person.title} to ${group.title}`
-                  }
-                  accessibilityRole="button"
-                  onPress={() => togglePersonArea(group.id)}
-                  style={[styles.chip, on ? styles.chipOn : undefined]}
-                >
-                  <Text style={styles.chipText}>
-                    {on ? "✓ " : ""}
-                    {group.title}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-        </>
+        <SelectDropdown
+          placeholder="No family groups — pick groups…"
+          label="Pick family groups for this person"
+          value=""
+          onSelect={() => {}}
+          searchable
+          multi
+          values={memberGroups.map((g) => g.id)}
+          onToggle={(id) => togglePersonArea(id)}
+          options={vaultStore.familyGroups().map((g) => ({
+            value: g.id,
+            label: g.title,
+          }))}
+        />
       ) : null}
       <TextInput
         accessibilityLabel="Name of a new family group for this person"
@@ -629,8 +617,7 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
         <Text style={styles.addButtonText}>+ New family</Text>
       </TouchableOpacity>
       <Text style={styles.body}>
-        The name starts as {familyGroupName(person.title)} — type a
-        different one above first if you want it called something else.
+        The name starts as {familyGroupName(person.title)}.
       </Text>
       {familyError !== "" ? (
         <Text style={styles.errorText}>{familyError}</Text>
@@ -719,11 +706,7 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
         </TouchableOpacity>
       </View>
       {relationships.length === 0 && !formOpen ? (
-        <Text style={styles.body}>
-          No relationships saved yet. Add one — wife, daughter, friend —
-          so the graph can show how this person connects to the people
-          around them.
-        </Text>
+        <Text style={styles.body}>No relationships saved yet.</Text>
       ) : (
         relationships.map(({ relationship }, i) => {
           const phrase = vaultStore.relationshipPhrases(personId)[i];
@@ -874,8 +857,9 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
       >
       <Section
         title="Things to remember"
+        hideTitle
         items={reminders}
-        emptyText="Nothing to remember for this person yet. Add the first thing — a preference, a detail, something not to forget."
+        emptyText="Nothing to remember for this person yet."
         addLabel={`Add a thing to remember for ${person.title}`}
         onAdd={() => onCapture(personId, "reminder")}
         onEditItem={(item) => onEdit(item.id, personId)}
@@ -900,8 +884,9 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
       >
       <Section
         title="Upcoming events"
+        hideTitle
         items={events}
-        emptyText="No events saved yet. Add a birthday, anniversary or visit, with its date."
+        emptyText="No events saved yet."
         addLabel={`Add an event for ${person.title}`}
         onAdd={() => onCapture(personId, "event")}
         onEditItem={(item) => onEdit(item.id, personId)}
@@ -918,8 +903,9 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
       >
       <Section
         title="Recent memories together"
+        hideTitle
         items={memories}
-        emptyText="No memories together yet. Add the first one — something you did, or a moment worth keeping."
+        emptyText="No memories together yet."
         addLabel={`Add a memory with ${person.title}`}
         onAdd={() => onCapture(personId, "memory")}
         renderItem={(item) => ({

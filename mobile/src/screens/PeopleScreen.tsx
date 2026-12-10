@@ -250,41 +250,9 @@ export function PeopleScreen({
         value={query}
       />
 
-      {shownPeople.length === 0 ? (
-        <Text style={styles.body}>
-          {people.length === 0
-            ? "No people in your vault yet. Add the first person below — then you can save memories, events and things to remember for them."
-            : `Nobody matches “${query.trim()}”.`}
-        </Text>
-      ) : (
-        shownPeople.map((person) => {
-          const areas = vaultStore.branchesOfPerson(person.id);
-          const personGroups = vaultStore.groupsOfPerson(person.id);
-          const topAreas = areas.filter((a) => !vaultStore.isFamilyGroup(a));
-          return (
-            <TouchableOpacity
-              key={person.id}
-              accessibilityLabel={`Open quick view for ${person.title}`}
-              accessibilityRole="button"
-              onPress={() => onOpenPerson(person.id)}
-              style={styles.personRow}
-            >
-              <Text style={styles.personName}>{person.title}</Text>
-              <Text style={styles.personLine}>
-                {topAreas.length > 0
-                  ? `${topAreas.map((a) => a.title).join(", ")} · `
-                  : ""}
-                {personGroups.length > 0
-                  ? `In ${personGroups.map((g) => g.title).join(", ")} · `
-                  : ""}
-                {vaultStore.isOnTree(person.id) ? "On the family tree · " : ""}
-                {vaultStore.quickLine(person.id)}
-              </Text>
-            </TouchableOpacity>
-          );
-        })
-      )}
-
+      {/* Add a person sits above the list, not below it: with
+          twenty people in the vault the old position meant
+          scrolling past all of them to add one. */}
       <Text style={styles.label}>Add a person</Text>
       <TextInput
         accessibilityLabel="Name of a person to add"
@@ -325,6 +293,41 @@ export function PeopleScreen({
       >
         <Text style={styles.captureText}>+ Add person</Text>
       </TouchableOpacity>
+
+      {shownPeople.length === 0 ? (
+        <Text style={styles.body}>
+          {people.length === 0
+            ? "No people in your vault yet. Add the first person above — then you can save memories, events and things to remember for them."
+            : `Nobody matches “${query.trim()}”.`}
+        </Text>
+      ) : (
+        shownPeople.map((person) => {
+          const areas = vaultStore.branchesOfPerson(person.id);
+          const personGroups = vaultStore.groupsOfPerson(person.id);
+          const topAreas = areas.filter((a) => !vaultStore.isFamilyGroup(a));
+          return (
+            <TouchableOpacity
+              key={person.id}
+              accessibilityLabel={`Open quick view for ${person.title}`}
+              accessibilityRole="button"
+              onPress={() => onOpenPerson(person.id)}
+              style={styles.personRow}
+            >
+              <Text style={styles.personName}>{person.title}</Text>
+              <Text style={styles.personLine}>
+                {topAreas.length > 0
+                  ? `${topAreas.map((a) => a.title).join(", ")} · `
+                  : ""}
+                {personGroups.length > 0
+                  ? `In ${personGroups.map((g) => g.title).join(", ")} · `
+                  : ""}
+                {vaultStore.isOnTree(person.id) ? "On the family tree · " : ""}
+                {vaultStore.quickLine(person.id)}
+              </Text>
+            </TouchableOpacity>
+          );
+        })
+      )}
 
       <Accordion
         title={`Areas of life (${topBranches.length})`}
