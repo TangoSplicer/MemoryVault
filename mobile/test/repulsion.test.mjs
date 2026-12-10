@@ -117,7 +117,7 @@ test("repulsion: thirteen people in one area do not overlap", () => {
   assertNoOverlap(placed, "thirteen people in Home");
   assertVisibleGap(placed, "thirteen people in Home");
   // Thirteen people in one area is a crowded area (their spread
-  // would be past 2.0 rad), so they wrap the full circle around
+  // would be past 1.0 rad), so they wrap the full circle around
   // their area node instead of a wedge — the largest angular gap
   // between neighbours around the area node stays small, and the
   // area node moves out to the centre of that circle.

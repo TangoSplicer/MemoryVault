@@ -77,10 +77,12 @@ test("tertiary families: a group is a branch owned by a person, auto-named after
   const emptyId = store.addFamilyGroup(ownerId, "Empty Household");
   assert.equal(store.peopleInBranch(emptyId).length, 0);
   assert.equal(store.node(emptyId).title, "Empty Household");
-  // The owner must be a person, and the group must not be created
-  // under the centre or under another group.
-  assert.throws(() => store.addFamilyGroup(centreId), /person/);
+  // The owner must be a person or the centre node — since 0.5.0
+  // a group owned by you can be made from your own quick view —
+  // and a group must not be created under another group.
+  assert.equal(store.addFamilyGroup(centreId), store.familyGroups().find((g) => g.parentId === centreId).id);
   assert.throws(() => store.addFamilyGroup("no-such-person"), /person/);
+  assert.throws(() => store.addFamilyGroup(groupId), /person/);
   // Renaming works like an area; a blank name is refused.
   store.renameBranch(groupId, "Alex Household");
   assert.equal(store.node(groupId).title, "Alex Household");
@@ -592,17 +594,17 @@ test("screens: builder slots are accordions, one open at a time, with birth and 
   );
 });
 
-test("version is 0.4.0 in the app, app.json and package.json", () => {
+test("version is 0.5.0 in the app, app.json and package.json", () => {
   const version = read("src/lib/version.ts");
   const match = version.match(/APP_VERSION = "([^"]+)"/);
   assert.ok(match, "the app version must be declared in one place");
-  assert.equal(match[1], "0.4.0");
+  assert.equal(match[1], "0.5.0");
   const appJson = JSON.parse(read("app.json"));
   const packageJson = JSON.parse(read("package.json"));
-  assert.equal(appJson.expo.version, "0.4.0", "app.json must say 0.4.0");
-  assert.equal(packageJson.version, "0.4.0", "package.json must say 0.4.0");
+  assert.equal(appJson.expo.version, "0.5.0", "app.json must say 0.5.0");
+  assert.equal(packageJson.version, "0.5.0", "package.json must say 0.5.0");
   assert.ok(
-    !version.includes("0.3.0") && !appJson.expo.version.includes("0.3.0"),
-    "no 0.3.0 must remain",
+    !version.includes("0.4.0") && !appJson.expo.version.includes("0.4.0"),
+    "no 0.4.0 must remain",
   );
 });
