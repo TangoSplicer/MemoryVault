@@ -63,14 +63,47 @@ export const NODE_CLEARANCE = 40;
 export const REL_LABEL_ZOOM = 1.6;
 
 /**
- * A crowded area: when the spread its people would need exceeds
- * this (2.0 rad, about 115°), the wedge is abandoned — its people
- * wrap the full circle around their area node instead of bunching
- * into an arc. Thirteen people in one area need a 2.49 rad spread,
- * so they are crowded; ten people need 1.89 rad, so they stay in
- * the wedge.
+ * Semantic zoom thresholds (0.5.0). The graph shows more detail
+ * the further you zoom in, instead of everything at once:
+ * - below ITEM_ZOOM (0.8×): only people, areas and groups — items
+ *   (memories, events, reminders) are hidden, so a zoomed-out vault
+ *   reads as its structure, not a wall of small nodes.
+ * - from ITEM_ZOOM: items appear.
+ * - from REL_LABEL_ZOOM (1.6×): relationship labels appear.
+ * - from NOTE_ZOOM (2.5×): a node's note shows under its title.
+ * The selected node's detail below the canvas always shows
+ * everything, at any zoom.
  */
-export const CROWDED_SPREAD_RADIANS = 2.0;
+export const ITEM_ZOOM = 0.8;
+export const NOTE_ZOOM = 2.5;
+/** The scale Focus (and search-and-centre) uses: 1.6×. */
+export const FOCUS_ZOOM = 1.6;
+
+/** Whether a node of this kind is drawn at this zoom. */
+export function shouldShowNodeKind(kind: NodeKind, scale: number): boolean {
+  if (
+    (kind === "memory" || kind === "event" || kind === "reminder") &&
+    scale < ITEM_ZOOM
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * A crowded area: when the spread its people would need exceeds
+ * this (1.0 rad, about 57°), the wedge is abandoned — its people
+ * wrap the full circle around their area node instead of bunching
+ * into an arc. The wedge is only comfortable while the spread sits
+ * at its 0.9 rad floor, with room between neighbours; once the
+ * spread grows past the floor, neighbours sit at exactly the
+ * 116-unit minimum and the wedge reads as one cramped arc — six
+ * people need 1.05 rad, so they are crowded, while five people
+ * need 0.9 rad and stay in the wedge. Before 0.5.0 this was 2.0
+ * rad, so a six-person area stayed a tight 60° wedge with its
+ * area node at 280 — the bunching in the 10 December screenshot.
+ */
+export const CROWDED_SPREAD_RADIANS = 1.0;
 
 /** Smallest circle an area's people may ring around their area node. */
 export const AREA_CIRCLE_BASE_RADIUS = 240;
@@ -1000,6 +1033,16 @@ export function layoutGraph(
   // no-area person anchors to the cluster they are actually linked
   // to; group members are not in it — they are placed with their
   // group, below.
+  //
+  // The centre node has no angle of its own, so a person whose
+  // only connection is to the centre used to find no placed
+  // neighbour at all and fall through to the largest gap, on the
+  // longest line. The centre is therefore seeded with the angle
+  // of its closest connected cluster — the circular mean of the
+  // angles of the people related to it — so a centre-only person
+  // gathers in with that cluster instead of hanging in the empty
+  // half. When the centre has no related people placed yet, the
+  // mean of all placed people is used instead.
   const placedAngles = new Map<string, number>();
   for (const person of people) {
     if (groupMemberIds.has(person.id)) continue;
@@ -1010,6 +1053,27 @@ export function layoutGraph(
     ) {
       const pos = positionForAreas(person);
       placedAngles.set(person.id, Math.atan2(pos.y, pos.x));
+    }
+  }
+  if (centre) {
+    const linkedIds = relationships
+      .filter((r) => r.fromId === centre.id || r.toId === centre.id)
+      .map((r) => (r.fromId === centre.id ? r.toId : r.fromId));
+    const linkedAngles = linkedIds
+      .map((id) => placedAngles.get(id))
+      .filter((a): a is number => a !== undefined);
+    const seedAngles =
+      linkedAngles.length > 0 ? linkedAngles : [...placedAngles.values()];
+    if (seedAngles.length > 0) {
+      let sumX = 0;
+      let sumY = 0;
+      for (const a of seedAngles) {
+        sumX += Math.cos(a);
+        sumY += Math.sin(a);
+      }
+      if (Math.hypot(sumX, sumY) >= 0.01) {
+        placedAngles.set(centre.id, Math.atan2(sumY, sumX));
+      }
     }
   }
   const gatheredAngleById = gatheredNoAreaAngles(
@@ -1166,10 +1230,47 @@ export function layoutGraph(
     const circle = crowdedAreaCircle(members.length);
     const ownerPos =
       useOwner && group.parentId ? placed.get(group.parentId) : undefined;
+    const ownerIsCentre =
+      group.parentId !== undefined &&
+      group.parentId === centre?.id;
     let gx: number;
     let gy: number;
     let outward: number;
-    if (ownerPos) {
+    if (ownerPos && ownerIsCentre) {
+      // A group owned by the centre node itself (e.g. the centre
+      // node's own family group) cannot hang off its owner the way
+      // the owner is at (0, 0), so atan2(0, 0) gives an arbitrary
+      // due-east direction, and the group node would land only
+      // peopleRadius + 100 from the centre — its people ring would
+      // overlap the centre's own items ring. Instead it is treated
+      // like a top-level area: out on the ring at areaRadius
+      // (peopleRadius + 240), at an angle chosen in a gap between
+      // the placed people and areas, with its people circling it
+      // in clear space. Groups owned by a person on the ring keep
+      // the existing path below, untouched.
+      const occupied: number[] = [];
+      for (const p of placed.values()) {
+        if (p.node.kind === "person" || p.node.kind === "branch") {
+          occupied.push(Math.atan2(p.y, p.x));
+        }
+      }
+      let bestAngle = -Math.PI / 2;
+      let bestScore = -Infinity;
+      for (let deg = 0; deg < 360; deg++) {
+        const angle = (deg * Math.PI) / 180;
+        const score =
+          occupied.length === 0
+            ? 1
+            : Math.min(...occupied.map((a) => angularDistance(angle, a)));
+        if (score > bestScore) {
+          bestScore = score;
+          bestAngle = angle;
+        }
+      }
+      outward = bestAngle;
+      gx = Math.cos(outward) * circle.areaRadius;
+      gy = Math.sin(outward) * circle.areaRadius;
+    } else if (ownerPos) {
       outward = Math.atan2(ownerPos.y, ownerPos.x);
       const dist = circle.peopleRadius + 100;
       gx = ownerPos.x + Math.cos(outward) * dist;
@@ -1323,4 +1424,380 @@ export const MAX_ZOOM = 4.5;
 
 export function clampZoom(zoom: number): number {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
+}
+
+/**
+ * Search-and-centre (0.5.0): when the Graph opens with exactly one
+ * thing filtered — one family group, one area, or one person — the
+ * view to open on. The Graph always used to open centred on the
+ * canvas centre (the centre node at 0,0), so tapping a group in
+ * People landed on the centre node while the group itself sat ~900
+ * units off-screen: the filter was on, but nothing moved the view.
+ * returns the node to centre on, at FOCUS_ZOOM (1.6×), with the
+ * same translate maths Focus uses — or null when there is no
+ * single thing to focus (no filter, or more than one), in which
+ * case the Graph opens fit-to-view instead (see fitView).
+ */
+export function focusTargetForFilters(
+  placed: PlacedNode[],
+  filters: GraphFilters,
+): { nodeId: string; scale: number; translate: { x: number; y: number } } | null {
+  const single = [
+    ...filters.groups,
+    ...filters.areas,
+    ...filters.persons,
+  ];
+  if (single.length !== 1) return null;
+  const p = placed.find((q) => q.node.id === single[0]);
+  if (!p) return null;
+  const scale = FOCUS_ZOOM;
+  return {
+    nodeId: p.node.id,
+    scale,
+    translate: { x: -p.x * scale, y: -p.y * scale },
+  };
+}
+
+/**
+ * Fit-to-view (0.5.0): the scale and translate that put every
+ * placed node on screen at once, in a viewport of the given size.
+ * The bounding box of the placed nodes (plus a node-radius margin)
+ * is scaled to fit, capped at 1.6× so a tiny vault does not open
+ * with giant nodes, and never below the zoom limits. The view is
+ * centred on the box's centre — the same translate maths Focus
+ * uses. Used when the Graph opens with no single thing to focus.
+ */
+export function fitView(
+  placed: PlacedNode[],
+  viewWidth: number,
+  viewHeight: number,
+): { scale: number; translate: { x: number; y: number } } {
+  if (placed.length === 0 || viewWidth <= 0 || viewHeight <= 0) {
+    return { scale: 1, translate: { x: 0, y: 0 } };
+  }
+  const margin = 60;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const p of placed) {
+    minX = Math.min(minX, p.x - margin);
+    maxX = Math.max(maxX, p.x + margin);
+    minY = Math.min(minY, p.y - margin);
+    maxY = Math.max(maxY, p.y + margin);
+  }
+  const boxW = Math.max(maxX - minX, 1);
+  const boxH = Math.max(maxY - minY, 1);
+  const scale = clampZoom(
+    Math.min(viewWidth / boxW, viewHeight / boxH, FOCUS_ZOOM),
+  );
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  return { scale, translate: { x: -cx * scale, y: -cy * scale } };
+}
+
+/**
+ * Focus / neighbourhood mode (0.5.0): the ids within N hops of a
+ * focus node, over the vault's connections — structural edges both
+ * ways (area/group ↔ person ↔ item) and relationships both ways.
+ * 1 hop is the focus node's relationships, its group/areas, and
+ * its items; 2 hops adds those nodes' connections too. Pure filter
+ * logic: the Graph still lays out the whole filtered vault, so
+ * positions stay stable, and only the neighbourhood is drawn.
+ */
+export function neighbourhoodIds(
+  nodes: VaultNode[],
+  edges: Edge[],
+  relationships: Relationship[],
+  focusId: string,
+  hops: number,
+): Set<string> {
+  const adj = new Map<string, Set<string>>();
+  const link = (a: string, b: string) => {
+    if (a === b) return;
+    if (!adj.has(a)) adj.set(a, new Set());
+    if (!adj.has(b)) adj.set(b, new Set());
+    adj.get(a)?.add(b);
+    adj.get(b)?.add(a);
+  };
+  for (const e of edges) link(e.from, e.to);
+  for (const r of relationships) link(r.fromId, r.toId);
+  const ids = new Set(nodes.map((n) => n.id));
+  const seen = new Set<string>([focusId]);
+  let frontier = [focusId];
+  for (let depth = 0; depth < hops && frontier.length > 0; depth++) {
+    const next: string[] = [];
+    for (const id of frontier) {
+      for (const nb of adj.get(id) ?? []) {
+        if (ids.has(nb) && !seen.has(nb)) {
+          seen.add(nb);
+          next.push(nb);
+        }
+      }
+    }
+    frontier = next;
+  }
+  return seen;
+}
+
+/**
+ * Collapsible household clusters (0.5.0): hide the members of the
+ * given collapsed branches (areas or family groups) and their
+ * single-owner items, so the layout treats each collapsed group as
+ * one node. A shared item stays when any of its other owners is
+ * still shown; an item owned only by hidden people goes with them.
+ * Edges are kept only when both ends are shown. Expanding re-runs
+ * the layout with everyone back in.
+ */
+export function applyCollapse(
+  nodes: VaultNode[],
+  edges: Edge[],
+  collapsedBranchIds: string[],
+): { nodes: VaultNode[]; edges: Edge[] } {
+  if (collapsedBranchIds.length === 0) return { nodes, edges };
+  const collapsed = new Set(collapsedBranchIds);
+  const hiddenPeople = new Set<string>();
+  for (const e of edges) {
+    if (!collapsed.has(e.from)) continue;
+    const person = nodes.find((n) => n.id === e.to);
+    if (person && person.kind === "person") hiddenPeople.add(person.id);
+  }
+  const parentsOf = (id: string): VaultNode[] =>
+    edges
+      .filter((e) => e.to === id)
+      .map((e) => nodes.find((n) => n.id === e.from))
+      .filter((n): n is VaultNode => n !== undefined);
+  const hidden = new Set<string>(hiddenPeople);
+  for (const node of nodes) {
+    if (
+      node.kind !== "memory" &&
+      node.kind !== "event" &&
+      node.kind !== "reminder"
+    ) {
+      continue;
+    }
+    const owners = parentsOf(node.id).filter(
+      (n) => n.kind === "centre" || n.kind === "person",
+    );
+    if (
+      owners.length > 0 &&
+      owners.every(
+        (o) => o.kind === "person" && hiddenPeople.has(o.id),
+      )
+    ) {
+      hidden.add(node.id);
+    }
+  }
+  const shownNodes = nodes.filter((n) => !hidden.has(n.id));
+  const shownEdges = edges.filter(
+    (e) => !hidden.has(e.from) && !hidden.has(e.to),
+  );
+  return { nodes: shownNodes, edges: shownEdges };
+}
+
+/**
+ * Hierarchy layout (0.5.0): the same vault drawn top-down, centre
+ * at the top, branches below it, people below them, items at the
+ * bottom — the tree layout applied to the graph, for when the
+ * question is "who is above whom" rather than "how does it all
+ * connect". Levels are by node kind; within a level, nodes spread
+ * evenly in id order. Deterministic, same input → same output.
+ */
+export function layoutHierarchy(
+  nodes: VaultNode[],
+  edges: Edge[],
+  _relationships: Relationship[] = [],
+): PlacedNode[] {
+  const levelOf = (node: VaultNode): number => {
+    if (node.kind === "centre") return 0;
+    if (node.kind === "branch") return 1;
+    if (node.kind === "person") return 2;
+    return 3;
+  };
+  const sorted = [...nodes].sort(
+    (a, b) => levelOf(a) - levelOf(b) || nodeNum(a.id) - nodeNum(b.id),
+  );
+  const byLevel = new Map<number, VaultNode[]>();
+  for (const node of sorted) {
+    const list = byLevel.get(levelOf(node)) ?? [];
+    list.push(node);
+    byLevel.set(levelOf(node), list);
+  }
+  const placed: PlacedNode[] = [];
+  for (const [level, levelNodes] of [...byLevel.entries()].sort(
+    (a, b) => a[0] - b[0],
+  )) {
+    levelNodes.forEach((node, i) => {
+      placed.push({
+        node,
+        x: (i - (levelNodes.length - 1) / 2) * 220,
+        y: level * 420 - 420,
+      });
+    });
+  }
+  void edges;
+  const settled = repelNodes(placed);
+  const byId = new Map(settled.map((p) => [p.node.id, p]));
+  return nodes
+    .map((n) => byId.get(n.id))
+    .filter((p): p is PlacedNode => p !== undefined);
+}
+
+/**
+ * Cluster layout (0.5.0): the vault drawn as household/area
+ * clusters on a grid — one cluster per top-level area, per family
+ * group, and one for people with no area or group. Inside a
+ * cluster the branch node (when there is one) sits in the middle
+ * and its people ring it on the same growing circle the radial
+ * layout uses; items ring their person 200 units out. The centre
+ * node sits above the grid. For when the question is "show me
+ * households" rather than "how does it all connect". Deterministic.
+ */
+export function layoutCluster(
+  nodes: VaultNode[],
+  edges: Edge[],
+  _relationships: Relationship[] = [],
+): PlacedNode[] {
+  const placed = new Map<string, PlacedNode>();
+  const childrenOf = (id: string): VaultNode[] =>
+    edges
+      .filter((e) => e.from === id)
+      .map((e) => nodes.find((n) => n.id === e.to))
+      .filter((n): n is VaultNode => n !== undefined);
+  const parentsOf = (id: string): VaultNode[] =>
+    edges
+      .filter((e) => e.to === id)
+      .map((e) => nodes.find((n) => n.id === e.from))
+      .filter((n): n is VaultNode => n !== undefined);
+
+  const centre = nodes.find((n) => n.kind === "centre");
+  const branches = nodes
+    .filter((n) => n.kind === "branch")
+    .sort((a, b) => nodeNum(a.id) - nodeNum(b.id));
+  const people = nodes.filter((n) => n.kind === "person");
+  // Each cluster: a branch (area or group) and its people, or the
+  // people with no branch at all. A person in two branches joins
+  // their first branch in id order, and is placed once.
+  interface Cluster {
+    branch: VaultNode | null;
+    people: VaultNode[];
+  }
+  const clusters: Cluster[] = branches.map((branch) => ({
+    branch,
+    people: [],
+  }));
+  const noBranch: Cluster = { branch: null, people: [] };
+  for (const person of people) {
+    const personBranches = parentsOf(person.id)
+      .filter((n) => n.kind === "branch")
+      .sort((a, b) => nodeNum(a.id) - nodeNum(b.id));
+    if (personBranches.length === 0) {
+      noBranch.people.push(person);
+      continue;
+    }
+    const cluster = clusters.find(
+      (c) => c.branch?.id === personBranches[0].id,
+    );
+    if (cluster) cluster.people.push(person);
+    else noBranch.people.push(person);
+  }
+  const allClusters = [...clusters, ...(noBranch.people.length > 0 ? [noBranch] : [])];
+  const cols = Math.max(1, Math.ceil(Math.sqrt(allClusters.length)));
+  const spacing = 950;
+  const rows = Math.ceil(allClusters.length / cols);
+  const gridTop = ((rows - 1) * spacing) / 2;
+  if (centre) {
+    placed.set(centre.id, {
+      node: centre,
+      x: 0,
+      y: -gridTop - 420,
+    });
+  }
+  const sharedItems = new Map<string, VaultNode>();
+  allClusters.forEach((cluster, ci) => {
+    const col = ci % cols;
+    const row = Math.floor(ci / cols);
+    const cx = (col - (cols - 1) / 2) * spacing;
+    const cy = (row - (rows - 1) / 2) * spacing;
+    if (cluster.branch) {
+      placed.set(cluster.branch.id, { node: cluster.branch, x: cx, y: cy });
+    }
+    const circle = crowdedAreaCircle(cluster.people.length);
+    cluster.people.forEach((person, i) => {
+      const angle =
+        (2 * Math.PI * i) / Math.max(cluster.people.length, 1) - Math.PI / 2;
+      const px = cx + Math.cos(angle) * circle.peopleRadius;
+      const py = cy + Math.sin(angle) * circle.peopleRadius;
+      placed.set(person.id, { node: person, x: px, y: py });
+      const items = childrenOf(person.id).filter((item) => {
+        const owners = parentsOf(item.id).filter(
+          (n) => n.kind === "centre" || n.kind === "person",
+        );
+        if (owners.some((n) => n.kind === "centre")) return false;
+        if (owners.filter((n) => n.kind === "person").length > 1) {
+          sharedItems.set(item.id, item);
+          return false;
+        }
+        return true;
+      });
+      items.forEach((item, k) => {
+        const itemStep =
+          2 * Math.asin(minNodeDistance("memory", "memory") / 2 / 200);
+        const itemSpread =
+          items.length > 1 ? Math.max(0.5, (items.length - 1) * itemStep) : 0;
+        const iAngle =
+          angle +
+          (items.length > 1 ? (k / (items.length - 1) - 0.5) * itemSpread : 0);
+        placed.set(item.id, {
+          node: item,
+          x: px + Math.cos(iAngle) * 200,
+          y: py + Math.sin(iAngle) * 200,
+        });
+      });
+    });
+  });
+  // Shared items sit at the midpoint of their owners.
+  for (const item of sharedItems.values()) {
+    const owners = parentsOf(item.id).filter((n) => n.kind === "person");
+    const points = owners
+      .map((o) => placed.get(o.id))
+      .filter((p): p is PlacedNode => p !== undefined);
+    if (points.length === 0) continue;
+    const x = points.reduce((s, p) => s + p.x, 0) / points.length;
+    const y = points.reduce((s, p) => s + p.y, 0) / points.length;
+    placed.set(item.id, { node: item, x, y });
+  }
+  // Centre items ring the centre node, as in the radial layout.
+  if (centre) {
+    const centreItems = childrenOf(centre.id).filter(
+      (n) => n.kind === "memory" || n.kind === "event" || n.kind === "reminder",
+    );
+    centreItems.forEach((item, i) => {
+      const angle =
+        (2 * Math.PI * i) / Math.max(centreItems.length, 1) - Math.PI / 2;
+      const centrePos = placed.get(centre.id);
+      if (!centrePos) return;
+      placed.set(item.id, {
+        node: item,
+        x: centrePos.x + Math.cos(angle) * 170,
+        y: centrePos.y + Math.sin(angle) * 170,
+      });
+    });
+  }
+  // Anything not yet placed goes on an outer ring, never hidden.
+  const unplaced = nodes.filter((n) => !placed.has(n.id));
+  unplaced.forEach((node, i) => {
+    const angle =
+      (2 * Math.PI * i) / Math.max(unplaced.length, 1) - Math.PI / 2;
+    placed.set(node.id, {
+      node,
+      x: Math.cos(angle) * 800,
+      y: Math.sin(angle) * 800,
+    });
+  });
+  const settled = repelNodes([...placed.values()]);
+  const byId = new Map(settled.map((p) => [p.node.id, p]));
+  return nodes
+    .map((n) => byId.get(n.id))
+    .filter((p): p is PlacedNode => p !== undefined);
 }

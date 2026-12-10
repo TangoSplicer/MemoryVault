@@ -460,7 +460,13 @@ export class VaultStore {
     }
     if (parentId !== undefined) {
       const owner = this.nodes.get(parentId);
-      if (!owner || owner.kind !== "person") {
+      // The owner is a person — or the centre node yourself, so a
+      // family group owned by you can be created from your own quick
+      // view too. Before 0.5.0 this refused the centre node, so no
+      // centre-owned group could be created at all through the
+      // store; a group with your name on it could only ever be a
+      // plain top-level area.
+      if (!owner || (owner.kind !== "person" && owner.kind !== "centre")) {
         throw new Error("A family group needs a person to belong to.");
       }
     }
@@ -481,7 +487,12 @@ export class VaultStore {
    */
   addFamilyGroup(ownerId: string, name?: string, firstMemberIds: string[] = []): string {
     const owner = this.nodes.get(ownerId);
-    if (!owner || owner.kind !== "person") {
+    // The owner is a person — or the centre node yourself, so a
+    // family group owned by you ("My Family") can be created from
+    // your own quick view too. Before 0.5.0 this refused the centre
+    // node, so the only way to get a centre-owned group was a plain
+    // area with the same name.
+    if (!owner || (owner.kind !== "person" && owner.kind !== "centre")) {
       throw new Error("A family group needs a person to belong to.");
     }
     const cleanName = (name ?? "").trim();
