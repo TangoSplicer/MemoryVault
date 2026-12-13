@@ -15,12 +15,27 @@
     "scheme": "memoryvault",
     "slug": "memory-vault",
     "userInterfaceStyle": "automatic",
-    "version": "0.5.0",
+    "version": "0.9.0",
     "web": {
       "bundler": "metro"
     },
     "plugins": [
-      "expo-sharing"
+      "expo-sharing",
+      [
+        "expo-notifications",
+        {
+          "enableRemoteNotifications": false,
+          "color": "#2A4A7F"
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow MemoryVault to access your photos so you can add a photo to a person or a memory. Photos stay on this phone.",
+          "cameraPermission": false,
+          "microphonePermission": false
+        }
+      ]
     ]
   }
 }
