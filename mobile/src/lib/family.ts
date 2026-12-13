@@ -331,7 +331,9 @@ export function pedigreeGenerations(
   const partners = new Map<string, string>();
   if (!focal) return { generations, partners };
   const shown = (n: VaultNode): boolean =>
-    n.id === focalId || n.kind === "centre" || n.onTree;
+    n.id === focalId ||
+    ((n.kind === "person" || n.kind === "centre") &&
+      (n.kind === "centre" || n.onTree));
   const genOf = new Map<string, number>();
   genOf.set(focalId, 0);
   const queue = [focalId];
@@ -392,8 +394,12 @@ export function pedigreeGenerations(
     if (!a || !b) continue;
     if (genOf.get(a.id) !== genOf.get(b.id)) continue;
     if (!shown(a) || !shown(b)) continue;
-    if (!partners.has(a.id)) partners.set(a.id, b.id);
-    if (!partners.has(b.id)) partners.set(b.id, a.id);
+    // One partner each, symmetrically: a second partner link for
+    // someone already paired does not seat a third person beside them.
+    if (!partners.has(a.id) && !partners.has(b.id)) {
+      partners.set(a.id, b.id);
+      partners.set(b.id, a.id);
+    }
   }
   // Filters, applied after the full pedigree is worked out so the
   // generations themselves never change — only which rows are shown.
@@ -405,7 +411,9 @@ export function pedigreeGenerations(
         ? ancestorIds(personId, relationships)
         : descendantIds(personId, relationships);
     for (const [gen, list] of [...generations]) {
-      const kept = list.filter((n) => keep.has(n.id));
+      // The focal person is always kept: filtering to someone
+      // else's ancestors/descendants must never empty the tree.
+      const kept = list.filter((n) => keep.has(n.id) || n.id === focalId);
       if (kept.length === 0) generations.delete(gen);
       else generations.set(gen, kept);
     }

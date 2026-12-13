@@ -9,12 +9,19 @@
  * types.ts) — the app passes AsyncStorage, tests pass an in-memory
  * adapter. Nothing here touches the network or any cloud.
  *
- * Keys:
- * - `memoryvault.vault.v1` — the whole vault (nodes, edges,
- *   relationships, next ids), JSON, version 1.
- * - `memoryvault.settings.v1` — app settings (biometric gate).
- * - `memoryvault.exports.v1` — export history (dates and counts
- *   only, never the vault contents).
+ * Keys (0.8.0 multi-vault — see lib/vaults.ts):
+ * - `memoryvault.vaults.v1` — the vault registry (which vaults
+ *   exist, which is open). The registry itself holds no vault data.
+ * - `memoryvault.vault.<vaultId>.v1` — one vault's whole snapshot
+ *   (nodes, edges, relationships, next ids), JSON, version 1.
+ * - `memoryvault.settings.<vaultId>.v1` — that vault's settings
+ *   (biometric gate), per vault.
+ * - `memoryvault.exports.<vaultId>.v1` — that vault's export
+ *   history (dates and counts only, never the vault contents).
+ * Before 0.8.0 there was one vault under `memoryvault.vault.v1`
+ * (with settings/exports alongside); those keys below are the
+ * pre-0.8.0 defaults and the migration source — lib/vaults.ts
+ * copies them verbatim into the first vault.
  *
  * Corrupt data: `loadVaultSnapshot` returns an Error instead of
  * throwing, so the caller can report it and — critically — leave the
@@ -22,6 +29,8 @@
  * by an empty vault, and must never crash the launch.
  */
 
+import { isSavedView } from "./saved-views.ts";
+import { isValidPhotoDataUri } from "./photos.ts";
 import type {
   ExportRecord,
   NodeKind,
@@ -48,6 +57,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isRealISODate(value: unknown): boolean {
+  if (value === "") return true;
+  if (typeof value !== "string") return false;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1) return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  return day <= [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+}
+
 function isNode(value: unknown): value is VaultNode {
   if (!isRecord(value)) return false;
   // The Batch 2 fields (pinned, tags, recursYearly, quickCapture)
@@ -68,17 +90,24 @@ function isNode(value: unknown): value is VaultNode {
       typeof value.quickCapture === "boolean") &&
     (value.onTree === undefined || typeof value.onTree === "boolean") &&
     (value.parentId === undefined || typeof value.parentId === "string") &&
-    (value.birthDate === undefined || typeof value.birthDate === "string") &&
-    (value.deathDate === undefined || typeof value.deathDate === "string");
+    (value.birthDate === undefined || isRealISODate(value.birthDate)) &&
+    (value.deathDate === undefined || isRealISODate(value.deathDate)) &&
+    // 0.8.0 photo: a JPEG/PNG data URI inside the snapshot (see
+    // lib/photos.ts). Optional — older vaults have none and load
+    // with no photo. When present it must be a valid, in-cap data
+    // URI, exactly as the store enforces when one is set — anything
+    // else is a damaged snapshot, never embedded in a share/export.
+    (value.photo === undefined || isValidPhotoDataUri(value.photo));
   return (
     typeof value.id === "string" &&
     value.id !== "" &&
     typeof value.kind === "string" &&
     (NODE_KINDS as string[]).includes(value.kind) &&
     typeof value.title === "string" &&
+    value.title.trim() !== "" &&
     typeof value.note === "string" &&
-    typeof value.date === "string" &&
-    typeof value.happenedDate === "string" &&
+    isRealISODate(value.date) &&
+    isRealISODate(value.happenedDate) &&
     typeof value.notify === "boolean" &&
     newFieldsOk
   );
@@ -99,7 +128,9 @@ export function validateSnapshot(value: unknown): asserts value is VaultSnapshot
   }
   if (value.version !== 1) {
     throw new Error(
-      "That saved vault is from a newer version of MemoryVault and cannot be read here.",
+      typeof value.version === "number" && value.version > 1
+        ? "That saved vault is from a newer version of MemoryVault and cannot be read here."
+        : "That saved vault is not in a form this app can read.",
     );
   }
   if (!Array.isArray(value.nodes) || !value.nodes.every(isNode)) {
@@ -110,6 +141,10 @@ export function validateSnapshot(value: unknown): asserts value is VaultSnapshot
   if (ids.size !== nodes.length) {
     throw new Error("That saved vault has two things with the same id.");
   }
+  if (nodes.filter((n) => n.kind === "centre").length > 1) {
+    throw new Error("That saved vault has more than one centre node.");
+  }
+  const kindOf = new Map(nodes.map((n) => [n.id, n.kind]));
   if (
     !Array.isArray(value.edges) ||
     !value.edges.every(
@@ -134,11 +169,48 @@ export function validateSnapshot(value: unknown): asserts value is VaultSnapshot
         typeof r.toId === "string" &&
         typeof r.label === "string" &&
         (r.note === undefined || typeof r.note === "string") &&
+        r.label.trim() !== "" &&
+        r.fromId !== r.toId &&
         ids.has(r.fromId) &&
-        ids.has(r.toId),
+        ids.has(r.toId) &&
+        (kindOf.get(r.fromId) === "person" || kindOf.get(r.fromId) === "centre") &&
+        (kindOf.get(r.toId) === "person" || kindOf.get(r.toId) === "centre"),
     )
   ) {
     throw new Error("That saved vault has a relationship to someone who is not in it.");
+  }
+  const relIds = (value.relationships as { id: string }[]).map((r) => r.id);
+  if (new Set(relIds).size !== relIds.length) {
+    throw new Error("That saved vault has two relationships with the same id.");
+  }
+  // Saved views (0.9.0) live inside the snapshot, per vault. A
+  // vault saved before 0.9.0 has none and loads with an empty list;
+  // when present every view must be the right shape, ids unique.
+  // A view pointing at a since-deleted area/person is NOT refused
+  // here — the stale id is pruned when the view is opened.
+  if (value.savedViews !== undefined) {
+    if (
+      !Array.isArray(value.savedViews) ||
+      !value.savedViews.every(isSavedView)
+    ) {
+      throw new Error("That saved vault has a saved view this app cannot read.");
+    }
+    const viewIds = value.savedViews.map((v) => v.id);
+    if (new Set(viewIds).size !== viewIds.length) {
+      throw new Error("That saved vault has two saved views with the same id.");
+    }
+    const viewNames = value.savedViews.map((v) => v.name.trim().toLowerCase());
+    if (new Set(viewNames).size !== viewNames.length) {
+      throw new Error("That saved vault has two saved views with the same name.");
+    }
+  }
+  if (
+    value.nextViewId !== undefined &&
+    (typeof value.nextViewId !== "number" ||
+      value.nextViewId < 0 ||
+      !Number.isInteger(value.nextViewId))
+  ) {
+    throw new Error("That saved vault has a broken id counter.");
   }
   if (
     typeof value.nextId !== "number" ||
@@ -155,7 +227,8 @@ export function validateSnapshot(value: unknown): asserts value is VaultSnapshot
     if (
       node.kind === "branch" &&
       node.parentId !== undefined &&
-      !ids.has(node.parentId)
+      kindOf.get(node.parentId) !== "person" &&
+      kindOf.get(node.parentId) !== "centre"
     ) {
       throw new Error(
         "That saved vault has a family group whose owner is not in it.",
@@ -168,6 +241,20 @@ export function validateSnapshot(value: unknown): asserts value is VaultSnapshot
     const n = Number(node.id.replace(/^n/, ""));
     if (Number.isInteger(n) && n > value.nextId) {
       throw new Error("That saved vault has a broken id counter.");
+    }
+  }
+  for (const rel of value.relationships as { id: string }[]) {
+    const n = Number(rel.id.replace(/^r/, ""));
+    if (Number.isInteger(n) && n > value.nextRelId) {
+      throw new Error("That saved vault has a broken id counter.");
+    }
+  }
+  if (value.nextViewId !== undefined && Array.isArray(value.savedViews)) {
+    for (const view of value.savedViews as { id: string }[]) {
+      const n = Number(view.id.replace(/^v/, ""));
+      if (Number.isInteger(n) && n > value.nextViewId) {
+        throw new Error("That saved vault has a broken id counter.");
+      }
     }
   }
 }
@@ -187,12 +274,13 @@ export function snapshotFromJson(text: string): VaultSnapshot {
   return parsed;
 }
 
-/** Write the vault snapshot to storage. */
+/** Write the vault snapshot to storage, under `key` (the open vault's key since 0.8.0). */
 export async function saveVaultSnapshot(
   storage: VaultStorage,
   snapshot: VaultSnapshot,
+  key: string = VAULT_KEY,
 ): Promise<void> {
-  await storage.setItem(VAULT_KEY, snapshotToJson(snapshot));
+  await storage.setItem(key, snapshotToJson(snapshot));
 }
 
 /**
@@ -203,8 +291,9 @@ export async function saveVaultSnapshot(
  */
 export async function loadVaultSnapshot(
   storage: VaultStorage,
+  key: string = VAULT_KEY,
 ): Promise<VaultSnapshot | null | Error> {
-  const raw = await storage.getItem(VAULT_KEY);
+  const raw = await storage.getItem(key);
   if (raw === null) return null;
   try {
     return snapshotFromJson(raw);
@@ -216,8 +305,11 @@ export async function loadVaultSnapshot(
 }
 
 /** Settings: the biometric gate, off by default. A missing or damaged settings value means off — never locked. */
-export async function loadSettings(storage: VaultStorage): Promise<VaultSettings> {
-  const raw = await storage.getItem(SETTINGS_KEY);
+export async function loadSettings(
+  storage: VaultStorage,
+  key: string = SETTINGS_KEY,
+): Promise<VaultSettings> {
+  const raw = await storage.getItem(key);
   if (raw === null) return { biometricGate: false };
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -233,15 +325,17 @@ export async function loadSettings(storage: VaultStorage): Promise<VaultSettings
 export async function saveSettings(
   storage: VaultStorage,
   settings: VaultSettings,
+  key: string = SETTINGS_KEY,
 ): Promise<void> {
-  await storage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  await storage.setItem(key, JSON.stringify(settings));
 }
 
 /** Export history, newest first. A missing or damaged history reads as empty — it is only a log, never vault data. */
 export async function loadExportHistory(
   storage: VaultStorage,
+  key: string = EXPORTS_KEY,
 ): Promise<ExportRecord[]> {
-  const raw = await storage.getItem(EXPORTS_KEY);
+  const raw = await storage.getItem(key);
   if (raw === null) return [];
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -256,7 +350,8 @@ export async function loadExportHistory(
         typeof r.memories === "number" &&
         typeof r.events === "number" &&
         typeof r.reminders === "number" &&
-        typeof r.relationships === "number",
+        typeof r.relationships === "number" &&
+        (r.vaultName === undefined || typeof r.vaultName === "string"),
     );
   } catch {
     return [];
@@ -266,19 +361,21 @@ export async function loadExportHistory(
 export async function saveExportHistory(
   storage: VaultStorage,
   history: ExportRecord[],
+  key: string = EXPORTS_KEY,
 ): Promise<void> {
-  await storage.setItem(EXPORTS_KEY, JSON.stringify(history));
+  await storage.setItem(key, JSON.stringify(history));
 }
 
-/** One history entry from a snapshot and a file name. Counts only — never the contents. */
+/** One history entry from a snapshot and a file name. Counts only — never the contents. `vaultName` says which vault was exported (0.8.0 multi-vault). */
 export function makeExportRecord(
   snapshot: VaultSnapshot,
   fileName: string,
+  vaultName?: string,
 ): ExportRecord {
   const count = (kind: NodeKind): number =>
     snapshot.nodes.filter((n) => n.kind === kind).length;
   return {
-    id: `e${Date.now()}`,
+    id: `e${Date.now()}-${Math.floor(Math.random() * 1e9)}`,
     exportedAt: new Date().toISOString(),
     fileName,
     people: count("person"),
@@ -286,5 +383,6 @@ export function makeExportRecord(
     events: count("event"),
     reminders: count("reminder"),
     relationships: snapshot.relationships.length,
+    ...(vaultName !== undefined ? { vaultName } : {}),
   };
 }

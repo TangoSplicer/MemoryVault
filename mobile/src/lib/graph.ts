@@ -301,9 +301,9 @@ export function applyFilters(
   }
 
   // "Just for me" filter: the centre node and the items attached
-  // directly to it — memories, events and things to remember with
-  // no person attached. (The ancestor step below keeps the centre
-  // anyway; this adds its own items.)
+  // directly to it with NO person attached — a memory shared with a
+  // person is not just-for-me, and must not pull that person (and
+  // their areas) into this filter through the ancestor step.
   if (filters.justForMe) {
     const centreNode = nodes.find((n) => n.kind === "centre");
     if (centreNode) {
@@ -316,20 +316,35 @@ export function applyFilters(
             n !== undefined &&
             (n.kind === "memory" || n.kind === "event" || n.kind === "reminder"),
         )) {
-        visible.add(item.id);
+        const hasPersonOwner = edges.some(
+          (e) => e.to === item.id && byId.get(e.from)?.kind === "person",
+        );
+        if (!hasPersonOwner) visible.add(item.id);
       }
     }
   }
 
   // Ancestors of every shown node, so nothing floats without context.
+  // When an area/group filter is on, only the selected branches are
+  // pulled in as ancestors: a person in two households filtered to
+  // one must not drag the other household in behind them. (Their
+  // other household's people were never shown either way.)
+  const selectedBranches = new Set([...filters.areas, ...filters.groups]);
   const queue = [...visible];
   while (queue.length > 0) {
     const id = queue.pop() as string;
     for (const parentId of parents.get(id) ?? []) {
-      if (!visible.has(parentId)) {
-        visible.add(parentId);
-        queue.push(parentId);
+      if (visible.has(parentId)) continue;
+      const parent = byId.get(parentId);
+      if (
+        selectedBranches.size > 0 &&
+        parent?.kind === "branch" &&
+        !selectedBranches.has(parentId)
+      ) {
+        continue;
       }
+      visible.add(parentId);
+      queue.push(parentId);
     }
   }
 
@@ -1423,6 +1438,7 @@ export const MIN_ZOOM = 0.3;
 export const MAX_ZOOM = 4.5;
 
 export function clampZoom(zoom: number): number {
+  if (!Number.isFinite(zoom)) return 1;
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
 }
 
@@ -1560,7 +1576,17 @@ export function applyCollapse(
   for (const e of edges) {
     if (!collapsed.has(e.from)) continue;
     const person = nodes.find((n) => n.id === e.to);
-    if (person && person.kind === "person") hiddenPeople.add(person.id);
+    if (!person || person.kind !== "person") continue;
+    // A person in two households/areas stays shown while any of
+    // their branches is still expanded — collapsing one household
+    // must not hide them from the other.
+    const branches = edges
+      .filter((o) => o.to === person.id)
+      .map((o) => nodes.find((n) => n.id === o.from))
+      .filter((n): n is VaultNode => n !== undefined && n.kind === "branch");
+    if (branches.every((b) => collapsed.has(b.id))) {
+      hiddenPeople.add(person.id);
+    }
   }
   const parentsOf = (id: string): VaultNode[] =>
     edges

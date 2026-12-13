@@ -1,7 +1,7 @@
 /**
  * Shared types for the mobile app.
  *
- * These mirror the Rust graph in `rust-core/src/graph.rs`: the same five
+ * These mirror the Rust graph in `rust-core/src/graph.rs`: the same six
  * node kinds, the same person quick-view grouping. The mobile store in
  * `store.ts` is a TypeScript mirror of that graph; the Rust core is the
  * source of truth for the model, and the two must stay in step.
@@ -36,11 +36,13 @@ export interface VaultNode {
   happenedDate: string;
   /**
    * Optional notification on `date`, off by default. Stored on the
-   * node; the app surfaces due items when it is opened (see
-   * `dueItems`). This is NOT a scheduled system notification yet —
-   * there is no notification library wired up and no persistence, so
-   * nothing can fire while the app is closed. Say so in the UI and
-   * docs; do not present it as a system alarm.
+   * node. Since 0.8.0 it does two things: the item shows in "Due
+   * today" when the app is opened (see `dueItems`), and — when the
+   * phone has allowed notifications — a system notification is
+   * scheduled for 9:00am on the date, so it pops up even while the
+   * app is closed (see lib/notifications.ts). When permission is
+   * denied there is no pop-up and the app says so plainly; "Due
+   * today" is the fallback, never a pretend notification.
    */
   notify: boolean;
   /**
@@ -60,7 +62,8 @@ export interface VaultNode {
    * An event that repeats every year on the same day/month, e.g. a
    * birthday. One node with a rule, not a copy per year. Events only.
    * With the notification on, it shows in "Due today" every year on
-   * that day; it is still in-app only, not a system notification.
+   * that day, and a yearly system notification is scheduled for
+   * 9:00am on that day/month (see lib/notifications.ts).
    */
   recursYearly: boolean;
   /**
@@ -89,6 +92,14 @@ export interface VaultNode {
    * group membership as edges (branch → person), exactly like areas.
    */
   parentId?: string;
+  /**
+   * Photo (0.8.0): a downscaled JPEG data URI
+   * (`data:image/jpeg;base64,…`) stored inside the snapshot — see
+   * lib/photos.ts for why, and for the size cap. People, the centre
+   * node and memories only; absent when no photo was added. A vault
+   * saved before 0.8.0 loads with no photos.
+   */
+  photo?: string;
   /** Birth date of a person, ISO (YYYY-MM-DD), "" when not set. */
   birthDate?: string;
   /** Death date of a person, ISO (YYYY-MM-DD), "" when not set. */
@@ -153,13 +164,6 @@ export interface CentreQuickView {
   reminders: VaultNode[];
 }
 
-export interface PersonSummary {
-  id: string;
-  name: string;
-  /** e.g. "2 things to remember · next: Birthday" */
-  quickLine: string;
-}
-
 /**
  * Durable storage for the vault — a tiny key/value interface so the
  * store never depends on one native library. The app wires it to
@@ -172,7 +176,40 @@ export interface VaultStorage {
   removeItem(key: string): Promise<void>;
 }
 
-/** The whole vault as plain JSON, versioned so a future format can be recognised and refused instead of misread. */
+/**
+ * A saved graph view (0.9.0): a named graph state — filters,
+ * layout, zoom, pan and label mode — the user saved to reopen in
+ * one tap. Saved views live inside the vault snapshot (below), so
+ * they are per-vault by construction. Rules are in
+ * lib/saved-views.ts. Nothing is pre-filled: the list starts empty.
+ */
+export interface SavedView {
+  id: string;
+  /** The name the user gave it, e.g. "Work". Unique in the vault. */
+  name: string;
+  filters: {
+    areas: string[];
+    groups: string[];
+    persons: string[];
+    kinds: NodeKind[];
+    justForMe: boolean;
+  };
+  layout: "radial" | "hierarchy" | "cluster";
+  /** Graph zoom when saved (0.3×–4.5×). */
+  scale: number;
+  /** Graph pan when saved. */
+  translate: { x: number; y: number };
+  labelsFull: boolean;
+}
+
+/**
+ * The whole vault as plain JSON, versioned so a future format can be
+ * recognised and refused instead of misread. Since 0.8.0 each vault
+ * has its own snapshot under its own storage key (lib/vaults.ts) —
+ * fully separate centre, people and items. Anything per-vault
+ * belongs inside this snapshot, so it is separate per vault by
+ * construction — saved views (0.9.0) live here for that reason.
+ */
 export interface VaultSnapshot {
   version: 1;
   nodes: VaultNode[];
@@ -182,6 +219,10 @@ export interface VaultSnapshot {
   nextId: number;
   /** Next relationship id number (relationships are r1, r2, …). */
   nextRelId: number;
+  /** Saved graph views (0.9.0). Absent in a vault saved before 0.9.0 — loads as an empty list. */
+  savedViews?: SavedView[];
+  /** Next saved-view id number (views are v1, v2, …). Absent before 0.9.0. */
+  nextViewId?: number;
 }
 
 /** One export in the export history: when it happened and what was in the vault — counts only, never the contents themselves. */
@@ -196,6 +237,8 @@ export interface ExportRecord {
   events: number;
   reminders: number;
   relationships: number;
+  /** Which vault was exported (0.8.0 multi-vault). Absent on records from before 0.8.0. */
+  vaultName?: string;
 }
 
 /** App settings kept apart from the vault data itself. */

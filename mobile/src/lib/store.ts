@@ -30,6 +30,7 @@ import type {
   PersonQuickView,
   Relationship,
   RelationshipView,
+  SavedView,
   VaultNode,
   VaultSnapshot,
   VaultStorage,
@@ -42,6 +43,14 @@ import {
 } from "./persistence.ts";
 import { todayISO } from "./dates.ts";
 import { familyGroupName } from "./family.ts";
+import { checkPhotoDataUri } from "./photos.ts";
+import {
+  checkSavedViewName,
+  copySavedView,
+  isSavedView,
+  type SavedViewState,
+} from "./saved-views.ts";
+import { clampZoom } from "./graph.ts";
 
 /**
  * Relationship labels offered as suggestions — suggestions only,
@@ -89,14 +98,26 @@ export interface ItemOptions {
   onTree?: boolean;
   /** Tertiary family owner: for a branch, the person who owns the group. */
   parentId?: string;
+  /** Photo data URI (people, centre, memories — see lib/photos.ts). */
+  photo?: string;
   /** Birth date of a person, ISO YYYY-MM-DD. */
   birthDate?: string;
   /** Death date of a person, ISO YYYY-MM-DD. */
   deathDate?: string;
 }
 
+/** A real calendar date in ISO form (or blank) — 2026-02-31 is refused, not stored. */
 function validDate(value: string): boolean {
-  return value === "" || /^\d{4}-\d{2}-\d{2}$/.test(value);
+  if (value === "") return true;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1) return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  return day <= daysInMonth;
 }
 
 function checkDates(date = "", happenedDate = ""): void {
@@ -167,6 +188,14 @@ export class VaultStore {
    */
   private relationshipList: Relationship[] = [];
   private nextRelId = 0;
+  /**
+   * Saved graph views (0.9.0) — named graph states (filters,
+   * layout, zoom, pan) kept inside this vault's snapshot, so they
+   * are per-vault by construction and swap with the vault. Starts
+   * empty; only views the user saved and named are ever here.
+   */
+  private savedViewList: SavedView[] = [];
+  private nextViewId = 0;
 
   /**
    * Durable storage, attached once by the app (AsyncStorage). Until
@@ -174,6 +203,13 @@ export class VaultStore {
    * no-op — so screens keep working in contexts with no storage.
    */
   private storage: VaultStorage | null = null;
+  /**
+   * Which storage key this store saves to — the open vault's key
+   * since 0.8.0 multi-vault (lib/vaults.ts). Defaults to the
+   * pre-0.8.0 single-vault key so a store attached without a vault
+   * id behaves exactly as before.
+   */
+  private storageKey: string = VAULT_KEY;
   /** While true, no save may overwrite the stored vault (see `loadFromStorage` — a corrupt saved vault). */
   private saveBlocked = false;
   /** The last autosave failure, in plain words, or "" when saving is fine. Screens can show it. */
@@ -182,6 +218,13 @@ export class VaultStore {
   onChange: (() => void) | null = null;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private saveChain: Promise<void> = Promise.resolve();
+  /**
+   * Bumped whenever the open vault changes (switch/delete/corrupt
+   * load). A queued autosave from the previous vault checks it
+   * before writing, so a slow write can never land in — or over —
+   * the vault that replaced it.
+   */
+  private saveGeneration = 0;
   private restoring = false;
 
   /** Tell the store something changed — schedules a debounced durable save, and notifies `onChange`. */
@@ -190,10 +233,23 @@ export class VaultStore {
     if (this.onChange) this.onChange();
     if (!this.storage || this.saveBlocked) return;
     if (this.saveTimer !== null) clearTimeout(this.saveTimer);
+    const generation = this.saveGeneration;
+    const key = this.storageKey;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
+      if (generation !== this.saveGeneration) return;
+      // Capture the snapshot now, for this vault's key: the write
+      // itself is queued behind any earlier write, and by the time
+      // it runs the open vault may be a different one. Writing the
+      // captured snapshot to the captured key is always this
+      // vault's own data; the generation check drops it entirely
+      // once the vault has been switched away from.
+      const snapshot = this.toSnapshot();
       this.saveChain = this.saveChain
-        .then(() => this.writeVault())
+        .then(async () => {
+          if (generation !== this.saveGeneration || this.saveBlocked) return;
+          await this.writeVault(key, snapshot);
+        })
         .catch((e: unknown) => {
           this.lastSaveError =
             e instanceof Error ? e.message : "Could not save the vault.";
@@ -201,26 +257,95 @@ export class VaultStore {
     }, 250);
   }
 
-  /** Attach durable storage and load whatever it holds. Call once, at launch, before any screen writes. */
-  async attachStorage(storage: VaultStorage): Promise<LoadStatus> {
+  /** Attach durable storage and load whatever it holds. Call once, at launch, before any screen writes. `key` is the open vault's snapshot key (0.8.0). */
+  async attachStorage(
+    storage: VaultStorage,
+    key: string = VAULT_KEY,
+  ): Promise<LoadStatus> {
     this.storage = storage;
+    this.storageKey = key;
     return this.loadFromStorage();
+  }
+
+  /** The storage key this store is saving to (the open vault's key). */
+  get currentStorageKey(): string {
+    return this.storageKey;
+  }
+
+  /**
+   * Switch this store to another vault (0.8.0): save the current
+   * vault first (unless its saved data is corrupt and saving is
+   * blocked — then it is left exactly as it is), clear everything
+   * in memory including Undo, then load the other vault from its
+   * own key. The two vaults never mix: the new vault starts from
+   * its own snapshot or completely empty.
+   */
+  async switchVault(
+    key: string,
+    options: { saveCurrent?: boolean } = {},
+  ): Promise<LoadStatus> {
+    if (!this.storage) {
+      this.storageKey = key;
+      return { status: "empty" };
+    }
+    // saveCurrent is false when the current vault was just deleted:
+    // saving would recreate its snapshot under the deleted key.
+    // Either way, queued autosaves for the outgoing vault are
+    // cancelled by the generation bump below — after saveNow has
+    // flushed them in order when saving is allowed.
+    if (!this.saveBlocked && options.saveCurrent !== false) {
+      await this.saveNow();
+    }
+    this.saveGeneration += 1;
+    if (this.saveTimer !== null) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    this.nodes = new Map();
+    this.edges = [];
+    this.relationshipList = [];
+    this.nextId = 0;
+    this.nextRelId = 0;
+    this.savedViewList = [];
+    this.nextViewId = 0;
+    this.lastUndo = null;
+    this.saveBlocked = false;
+    this.lastSaveError = "";
+    this.storageKey = key;
+    const load = await this.loadFromStorage();
+    if (this.onChange) this.onChange();
+    return load;
   }
 
   /** Read the saved vault back into this store. Returns what was found — see `LoadStatus`. */
   async loadFromStorage(): Promise<LoadStatus> {
     if (!this.storage) return { status: "empty" };
-    const snapshot = await loadVaultSnapshot(this.storage);
-    if (snapshot === null) return { status: "empty" };
+    let snapshot;
+    try {
+      snapshot = await loadVaultSnapshot(this.storage, this.storageKey);
+    } catch (e) {
+      // Storage itself failed: block saving so nothing overwrites
+      // a vault we could not even read, and let the caller report it.
+      this.saveBlocked = true;
+      this.saveGeneration += 1;
+      throw e;
+    }
+    if (snapshot === null) {
+      this.saveBlocked = false;
+      return { status: "empty" };
+    }
     if (snapshot instanceof Error) {
       // Corrupt: leave the saved value exactly as it is and block
       // every later save, so a bad file can never silently wipe the
       // vault. The user chooses "Start fresh" to clear it.
       this.saveBlocked = true;
+      this.saveGeneration += 1;
       this.lastSaveError = snapshot.message;
       return { status: "corrupt", error: snapshot.message };
     }
     this.restoreSnapshot(snapshot);
+    this.saveBlocked = false;
+    this.lastSaveError = "";
     return { status: "loaded" };
   }
 
@@ -236,13 +361,23 @@ export class VaultStore {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
     }
-    await this.writeVault();
+    // Queue behind any autosave already in flight, so writes land
+    // in the order they were made — a slow older write can never
+    // overwrite a newer snapshot.
+    const key = this.storageKey;
+    const snapshot = this.toSnapshot();
+    const task = this.saveChain.then(() => this.writeVault(key, snapshot));
+    this.saveChain = task.catch(() => {});
+    await task;
   }
 
-  private async writeVault(): Promise<void> {
+  private async writeVault(
+    key: string = this.storageKey,
+    snapshot: VaultSnapshot = this.toSnapshot(),
+  ): Promise<void> {
     if (!this.storage) return;
     try {
-      await saveVaultSnapshot(this.storage, this.toSnapshot());
+      await saveVaultSnapshot(this.storage, snapshot, key);
       this.lastSaveError = "";
     } catch (e) {
       this.lastSaveError =
@@ -259,9 +394,12 @@ export class VaultStore {
    */
   async discardCorruptSavedVault(): Promise<void> {
     if (!this.storage) return;
-    await this.storage.removeItem(VAULT_KEY);
+    await this.storage.removeItem(this.storageKey);
     this.saveBlocked = false;
     this.lastSaveError = "";
+    // Persist whatever is in memory now, so additions made while
+    // saving was blocked are not lost when the app closes.
+    await this.saveNow();
   }
 
   /** Whether saving is currently blocked because the saved vault could not be read. */
@@ -278,6 +416,8 @@ export class VaultStore {
       relationships: this.relationships(),
       nextId: this.nextId,
       nextRelId: this.nextRelId,
+      savedViews: this.savedViews(),
+      nextViewId: this.nextViewId,
     };
   }
 
@@ -309,19 +449,55 @@ export class VaultStore {
             recursYearly: n.recursYearly ?? false,
             quickCapture: n.quickCapture ?? false,
             onTree: n.kind === "centre" ? true : (n.onTree ?? false),
+            // 0.8.0 photo: kept only where photos belong (person,
+            // centre, memory); a vault saved before photos has none.
+            photo:
+              n.kind === "person" || n.kind === "centre" || n.kind === "memory"
+                ? n.photo
+                : undefined,
             parentId: n.kind === "branch" ? n.parentId : undefined,
             birthDate: n.kind === "person" ? (n.birthDate ?? "") : undefined,
             deathDate: n.kind === "person" ? (n.deathDate ?? "") : undefined,
           },
         ]),
       );
-      this.edges = snapshot.edges.map((e) => ({ ...e }));
+      // Duplicate structural edges (same from/to) are dropped on
+      // load: they would otherwise list an owner or an area twice.
+      this.edges = snapshot.edges
+        .filter(
+          (e, i) =>
+            snapshot.edges.findIndex((o) => o.from === e.from && o.to === e.to) === i,
+        )
+        .map((e) => ({ ...e }));
       this.relationshipList = snapshot.relationships.map((r) => ({
         ...r,
         note: r.note ?? "",
       }));
-      this.nextId = snapshot.nextId;
-      this.nextRelId = snapshot.nextRelId;
+      // Id counters never go below the highest id in use, so an id
+      // is never reused even if a counter was damaged or missing.
+      this.nextId = Math.max(
+        snapshot.nextId,
+        ...snapshot.nodes.map((n) => numericId(n.id)),
+        0,
+      );
+      this.nextRelId = Math.max(
+        snapshot.nextRelId,
+        ...snapshot.relationships.map(
+          (r) => Number(r.id.replace(/^r/, "")) || 0,
+        ),
+        0,
+      );
+      this.lastUndo = null;
+      // Saved views (0.9.0): a vault saved before them has none —
+      // an empty list, nothing pre-filled. The id counter never
+      // goes below the highest view id in use, so an id is never
+      // reused even if the counter was missing.
+      this.savedViewList = (snapshot.savedViews ?? []).map(copySavedView);
+      const highestViewId = this.savedViewList.reduce(
+        (max, v) => Math.max(max, Number(v.id.replace(/^v/, "")) || 0),
+        0,
+      );
+      this.nextViewId = Math.max(snapshot.nextViewId ?? 0, highestViewId);
     } finally {
       this.restoring = false;
     }
@@ -344,6 +520,30 @@ export class VaultStore {
       throw new Error("A title is needed before anything can be saved.");
     }
     checkDates(date, options.happenedDate ?? "");
+    if (
+      options.photo !== undefined &&
+      (kind === "person" || kind === "centre" || kind === "memory")
+    ) {
+      checkPhotoDataUri(options.photo);
+    }
+    if (kind === "person") {
+      if (!validDate(options.birthDate ?? "") || !validDate(options.deathDate ?? "")) {
+        throw new Error("Use a date like 28/11/2026, or leave it blank.");
+      }
+      if (
+        options.birthDate &&
+        options.deathDate &&
+        options.deathDate < options.birthDate
+      ) {
+        throw new Error("A death date cannot be before the birth date.");
+      }
+    }
+    if (kind === "branch" && options.parentId !== undefined) {
+      const owner = this.nodes.get(options.parentId);
+      if (!owner || (owner.kind !== "person" && owner.kind !== "centre")) {
+        throw new Error("A family group needs a person to belong to.");
+      }
+    }
     this.nextId += 1;
     const id = `n${this.nextId}`;
     this.nodes.set(id, {
@@ -366,6 +566,10 @@ export class VaultStore {
       // Tertiary family owner (branches only) and a person's birth
       // and death dates (people only) — both 0.4.0, both blank
       // unless the user set them.
+      photo:
+        kind === "person" || kind === "centre" || kind === "memory"
+          ? options.photo
+          : undefined,
       parentId: kind === "branch" ? options.parentId : undefined,
       birthDate: kind === "person" ? (options.birthDate ?? "") : undefined,
       deathDate: kind === "person" ? (options.deathDate ?? "") : undefined,
@@ -442,6 +646,32 @@ export class VaultStore {
   }
 
   /**
+   * Set or clear a photo (0.8.0). People, the centre node and
+   * memories only. The photo is a downscaled JPEG data URI stored
+   * inside the snapshot (lib/photos.ts) — it persists, exports in
+   * the protected ZIP, and is never uploaded. Passing null removes
+   * it. A photo that is not a readable image, or too large even
+   * after shrinking, is refused in plain words.
+   */
+  setPhoto(nodeId: string, photo: string | null): void {
+    const node = this.nodes.get(nodeId);
+    if (
+      !node ||
+      (node.kind !== "person" && node.kind !== "centre" && node.kind !== "memory")
+    ) {
+      throw new Error("A photo can only go on a person or a memory.");
+    }
+    if (photo !== null) checkPhotoDataUri(photo);
+    node.photo = photo === null ? undefined : photo;
+    this.changed();
+  }
+
+  /** Does this node have a photo? */
+  hasPhoto(nodeId: string): boolean {
+    return this.nodes.get(nodeId)?.photo !== undefined;
+  }
+
+  /**
    * Add a secondary node — an area of life, e.g. Work or Home — under
    * the centre node. Areas are never pre-filled; the user adds them
    * himself, choosing from suggestions or typing his own. The centre
@@ -494,6 +724,14 @@ export class VaultStore {
     // area with the same name.
     if (!owner || (owner.kind !== "person" && owner.kind !== "centre")) {
       throw new Error("A family group needs a person to belong to.");
+    }
+    // Validate every first member before creating anything, so a
+    // bad member never leaves a half-created group behind.
+    for (const memberId of [...new Set(firstMemberIds)]) {
+      const member = this.nodes.get(memberId);
+      if (!member || member.kind !== "person") {
+        throw new Error("That person is not in the vault.");
+      }
     }
     const cleanName = (name ?? "").trim();
     const id = this.addBranch(
@@ -763,9 +1001,10 @@ export class VaultStore {
     // One shared node, linked to each person — a memory between family
     // members is the same memory for all of them, not a copy each.
     // The same holds when the centre node is one of the owners: one
-    // node, linked to the centre and to each person.
+    // node, linked to the centre and to each person. The same owner
+    // listed twice is linked once.
     const id = this.addNode(kind, title, note, date, options);
-    for (const ownerId of ownerIds) {
+    for (const ownerId of [...new Set(ownerIds)]) {
       this.addEdge(ownerId, id, label);
     }
     return id;
@@ -798,8 +1037,10 @@ export class VaultStore {
    * A thing to remember for a person. Reminders are for one person.
    * Optional: a due date, an optional notification on that date, and
    * an optional happened date. The notification is a stored
-   * preference shown in the app on the day (see `dueItems`) — it is
-   * not a scheduled system notification yet. A notification with no
+   * preference shown in the app on the day (see `dueItems`) and,
+   * since 0.8.0, scheduled as a system notification for 9am on the
+   * date when the phone allows it (lib/notifications.ts). A
+   * notification with no
    * date is refused here in the store, not just in the UI, so no
    * entry path can ever save a notification that can never fire.
    */
@@ -1057,9 +1298,11 @@ export class VaultStore {
    * same day/month, when its notification is on — the stored year
    * does not matter. Callers pass the LOCAL today (see `todayISO`
    * in lib/dates) — the old UTC date could be a different day from
-   * the phone's date. This is the in-app reminder surface — the app
-   * shows these when it is opened, because no system notification
-   * is scheduled yet.
+   * the phone's date. This is the in-app reminder surface, shown
+   * when the app is opened; since 0.8.0 the same items also get a
+   * scheduled system notification for 9am (lib/notifications.ts)
+   * when the phone allows notifications. "Due today" stays either
+   * way — it is the fallback when permission is denied.
    */
   dueItems(onDate: string): {
     item: VaultNode;
@@ -1228,6 +1471,62 @@ export class VaultStore {
   /** Every relationship in the vault, in the order added. */
   relationships(): Relationship[] {
     return [...this.relationshipList];
+  }
+
+  // --- Saved graph views (0.9.0) ---
+
+  /** This vault's saved views, in the order they were saved. Copies — mutating them changes nothing. */
+  savedViews(): SavedView[] {
+    return this.savedViewList.map(copySavedView);
+  }
+
+  /**
+   * Save the current graph state under a name the user chose.
+   * Names are unique in the vault; an empty or duplicate name is
+   * refused in plain words, never saved silently. Returns the id.
+   */
+  addSavedView(name: string, state: SavedViewState): string {
+    const clean = checkSavedViewName(name, this.savedViewList);
+    const view: SavedView = {
+      id: `v${this.nextViewId + 1}`,
+      name: clean,
+      filters: {
+        areas: [...new Set(state.filters.areas)],
+        groups: [...new Set(state.filters.groups)],
+        persons: [...new Set(state.filters.persons)],
+        kinds: [...new Set(state.filters.kinds)],
+        justForMe: state.filters.justForMe,
+      },
+      layout: state.layout,
+      scale: clampZoom(state.scale),
+      translate: { x: state.translate.x, y: state.translate.y },
+      labelsFull: state.labelsFull,
+    };
+    if (!isSavedView(view)) {
+      throw new Error("That view could not be saved — try setting the graph up again.");
+    }
+    this.nextViewId += 1;
+    this.savedViewList.push(view);
+    this.changed();
+    return view.id;
+  }
+
+  /** Rename a saved view. Same name rules as saving; false when there is no such view. */
+  renameSavedView(id: string, name: string): boolean {
+    const view = this.savedViewList.find((v) => v.id === id);
+    if (!view) return false;
+    view.name = checkSavedViewName(name, this.savedViewList, id);
+    this.changed();
+    return true;
+  }
+
+  /** Delete a saved view. The vault itself is untouched. False when there is no such view. */
+  deleteSavedView(id: string): boolean {
+    const before = this.savedViewList.length;
+    this.savedViewList = this.savedViewList.filter((v) => v.id !== id);
+    if (this.savedViewList.length === before) return false;
+    this.changed();
+    return true;
   }
 
   /**
@@ -1401,8 +1700,16 @@ export class VaultStore {
     const happenedDate =
       patch.happenedDate !== undefined ? patch.happenedDate : node.happenedDate;
     checkDates(date, happenedDate);
-    const notify = patch.notify !== undefined ? patch.notify : node.notify;
-    if (notify && date === "" && node.kind !== "memory") {
+    if (patch.notify && node.kind === "memory") {
+      throw new Error("A memory has no notification — only events and things to remember do.");
+    }
+    const notify =
+      node.kind === "memory"
+        ? false
+        : patch.notify !== undefined
+          ? patch.notify
+          : node.notify;
+    if (notify && date === "") {
       throw new Error(
         "Pick a date to be notified on, or switch the notification off.",
       );
@@ -1436,7 +1743,11 @@ export class VaultStore {
     edges: Edge[];
     relationships: Relationship[];
     /** Family groups re-parented when their owner was deleted (owner id → group id), so Undo can put the owner back. */
-    reparentedGroups: { groupId: string; parentId: string }[];
+    reparentedGroups: {
+      groupId: string;
+      parentId: string;
+      addedCentreEdge?: boolean;
+    }[];
   } | null = null;
 
   /** Plain-words label for what the last delete removed, or null when there is nothing to undo. */
@@ -1449,7 +1760,11 @@ export class VaultStore {
     nodes: VaultNode[],
     edges: Edge[],
     relationships: Relationship[],
-    reparentedGroups: { groupId: string; parentId: string }[] = [],
+    reparentedGroups: {
+      groupId: string;
+      parentId: string;
+      addedCentreEdge?: boolean;
+    }[] = [],
   ): void {
     this.lastUndo = {
       label,
@@ -1492,10 +1807,18 @@ export class VaultStore {
     }
     // A delete that re-parented family groups put their owner back
     // first — Undo restores the groups to that owner.
-    for (const { groupId, parentId } of reparentedGroups) {
+    for (const { groupId, parentId, addedCentreEdge } of reparentedGroups) {
       const group = this.nodes.get(groupId);
       if (group && group.kind === "branch" && this.nodes.has(parentId)) {
         group.parentId = parentId;
+        if (addedCentreEdge) {
+          const centre = this.centre();
+          if (centre) {
+            this.edges = this.edges.filter(
+              (e) => !(e.from === centre.id && e.to === groupId),
+            );
+          }
+        }
       }
     }
     this.changed();
@@ -1531,13 +1854,32 @@ export class VaultStore {
     // Family groups this person owned are NOT deleted with them:
     // they are re-parented to the centre node as top-level areas,
     // with their members untouched. Undo puts the owner back.
-    let reparentedGroups: { groupId: string; parentId: string }[] = [];
+    let reparentedGroups: {
+      groupId: string;
+      parentId: string;
+      addedCentreEdge?: boolean;
+    }[] = [];
     let label: string;
     if (node.kind === "person") {
       const ownedGroups = this.groupsOwnedBy(id);
-      reparentedGroups = ownedGroups.map((g) => ({ groupId: g.id, parentId: id }));
+      const centreNode = this.centre();
+      reparentedGroups = ownedGroups.map((g) => ({
+        groupId: g.id,
+        parentId: id,
+        addedCentreEdge:
+          centreNode !== undefined &&
+          !this.edges.some((e) => e.from === centreNode.id && e.to === g.id),
+      }));
       for (const group of ownedGroups) {
         group.parentId = undefined;
+        // A top-level area hangs off the centre node by an edge,
+        // like every other area — add it, or the group is orphaned.
+        if (
+          centreNode &&
+          !this.edges.some((e) => e.from === centreNode.id && e.to === group.id)
+        ) {
+          this.edges.push({ from: centreNode.id, to: group.id, label: "has" });
+        }
       }
       // Items that belonged only to this person go too; shared
       // items stay for their other owners.
@@ -1729,11 +2071,13 @@ export class VaultStore {
   /** Every memory carrying a tag (any casing). Newest first. */
   memoriesWithTag(tag: string): VaultNode[] {
     const clean = tag.trim().toLowerCase();
-    return this.allNodes().filter(
-      (n) =>
-        n.kind === "memory" &&
-        n.tags.some((t) => t.toLowerCase() === clean),
-    );
+    return this.allNodes()
+      .filter(
+        (n) =>
+          n.kind === "memory" &&
+          n.tags.some((t) => t.toLowerCase() === clean),
+      )
+      .sort((a, b) => numericId(b.id) - numericId(a.id));
   }
 
   /** Items saved through Quick capture that have not been tidied up yet. Newest first. */

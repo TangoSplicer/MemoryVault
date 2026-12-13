@@ -30,7 +30,7 @@ export function isValidUKDate(value: string): boolean {
   const day = Number(match[1]);
   const month = Number(match[2]);
   const year = Number(match[3]);
-  if (year < 1900 || year > 2100) return false;
+  if (year < 1000 || year > 2100) return false;
   if (month < 1 || month > 12) return false;
   if (day < 1) return false;
   const daysInMonth = [
