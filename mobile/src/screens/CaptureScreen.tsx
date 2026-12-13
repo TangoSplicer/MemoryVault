@@ -76,16 +76,20 @@ export function CaptureScreen({ personId, kind, forCentre, onDone }: Props) {
   // Optional date for when it actually happened — blank by default.
   const [happenedDate, setHappenedDate] = useState("");
   // Optional notification on the date — off by default. Stored on
-  // the item and shown in the app on the day; it is NOT a scheduled
-  // system notification yet (no notification library is wired up),
-  // and the toggle says so below.
+  // the item; since 0.8.0 it schedules a system notification for
+  // 9am on the date when the phone allows it, and shows in Due
+  // today in the app either way. The toggle says so below.
   const [notify, setNotify] = useState(false);
   // Yearly repeat — events only, e.g. a birthday. One event with a
   // rule, not a copy per year; with Notify on it shows in Due today
-  // every year on that day.
+  // and pops up at 9am every year on that day.
   const [recursYearly, setRecursYearly] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState("");
+  // Set once the item exists in the store: if the durable save
+  // then fails, tapping Save again only retries the save, it
+  // never adds a second copy.
+  const [addedToStore, setAddedToStore] = useState(false);
 
   const people = vaultStore.people();
   const centre = vaultStore.centre();
@@ -132,6 +136,11 @@ export function CaptureScreen({ personId, kind, forCentre, onDone }: Props) {
   async function save() {
     setError("");
     try {
+      if (addedToStore) {
+        await vaultStore.saveNow();
+        setSaved(true);
+        return;
+      }
       const hasOwner = centreSelected || selectedPersonIds.length > 0;
       if (!hasOwner) {
         throw new Error("Choose who this is for — Just for me, or a person.");
@@ -189,6 +198,7 @@ export function CaptureScreen({ personId, kind, forCentre, onDone }: Props) {
           notify,
         });
       }
+      setAddedToStore(true);
       // Only reached if every store write succeeded. "Saved." also
       // waits for the durable save to the phone — a save that only
       // lived in memory would be a false "Saved." if the app then
@@ -384,7 +394,9 @@ export function CaptureScreen({ personId, kind, forCentre, onDone }: Props) {
             </Text>
           </TouchableOpacity>
           <Text style={styles.body}>
-            Shown in the app on the day — not a system notification yet.
+            Pops up at 9am on this date if notifications are allowed
+            for MemoryVault, and shows in Due today in the app either
+            way.
           </Text>
         </>
       ) : null}

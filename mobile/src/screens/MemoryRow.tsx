@@ -1,6 +1,16 @@
 import { useState } from "react";
-import { StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
+import {
+  Image,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from "react-native";
 import { vaultStore } from "../lib/store";
+import { buildMemoryShare } from "../lib/share-memory";
+import { shareMemoryPayload } from "../lib/share-service";
+import { PhotoControls } from "../components/PhotoControls";
 import type { VaultNode } from "../lib/types";
 
 /**
@@ -25,7 +35,10 @@ import type { VaultNode } from "../lib/types";
  *
  * The expanded row is also where a memory is pinned (at most one
  * pinned memory per person — pinning another unpins the first),
- * tagged, and edited.
+ * tagged, edited, given a photo (0.8.0 — shown as a thumbnail on
+ * the row and larger when expanded), and shared on its own (title,
+ * happened date, who it is with, note, tags and photo — never the
+ * whole vault; see lib/share-memory.ts).
  *
  * Used by the person quick view and by Home's "Just for me" list —
  * the same row wherever a memory is shown, so there is one place to
@@ -49,6 +62,7 @@ export function MemoryRow({
   const [, setVersion] = useState(0);
   const [tagInput, setTagInput] = useState("");
   const [unlinked, setUnlinked] = useState("");
+  const [shareStatus, setShareStatus] = useState("");
 
   const owners = vaultStore.memoryOwners(memory.id);
   const centre = vaultStore.centre();
@@ -132,6 +146,25 @@ export function MemoryRow({
     onChanged();
   }
 
+  async function shareThisMemory() {
+    setError("");
+    setShareStatus("");
+    try {
+      const payload = buildMemoryShare(
+        vaultStore.node(memory.id) ?? memory,
+        owners,
+      );
+      await shareMemoryPayload(payload);
+      setShareStatus(
+        payload.html !== undefined
+          ? "Share sheet opened with one file — the photo and words together."
+          : "Share sheet opened with the text — title, date, who it is with, note and tags.",
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not share that.");
+    }
+  }
+
   return (
     <View style={styles.itemRow}>
       <TouchableOpacity
@@ -146,10 +179,19 @@ export function MemoryRow({
           setError("");
         }}
       >
-        <Text style={styles.itemTitle}>
-          {memory.pinned ? "★ " : ""}
-          {memory.title}
-        </Text>
+        <View style={styles.titleRow}>
+          {memory.photo ? (
+            <Image
+              accessibilityLabel={`Photo for ${memory.title}`}
+              source={{ uri: memory.photo }}
+              style={styles.thumbnail}
+            />
+          ) : null}
+          <Text style={[styles.itemTitle, styles.titleFlex]}>
+            {memory.pinned ? "★ " : ""}
+            {memory.title}
+          </Text>
+        </View>
         {detail !== "" ? (
           <Text style={styles.itemDetail}>{detail}</Text>
         ) : null}
@@ -284,6 +326,34 @@ export function MemoryRow({
           >
             <Text style={styles.chipText}>+ Add tag</Text>
           </TouchableOpacity>
+          <Text style={styles.body}>Photo</Text>
+          <PhotoControls
+            nodeId={memory.id}
+            kind="memory"
+            photo={memory.photo}
+            label={memory.title}
+            onChanged={() => {
+              setVersion((v) => v + 1);
+              onChanged();
+            }}
+          />
+          <Text style={styles.body}>Share this memory</Text>
+          <Text style={styles.body}>
+            {memory.photo
+              ? "Shares one file with the title, happened date, who it is with, the note, tags and the photo together — not the whole vault."
+              : "Shares the title, happened date, who it is with, the note and tags as text — not the whole vault."}
+          </Text>
+          <TouchableOpacity
+            accessibilityLabel={`Share this memory: ${memory.title}`}
+            accessibilityRole="button"
+            onPress={shareThisMemory}
+            style={styles.chip}
+          >
+            <Text style={styles.chipText}>Share this memory</Text>
+          </TouchableOpacity>
+          {shareStatus !== "" ? (
+            <Text style={styles.body}>{shareStatus}</Text>
+          ) : null}
           {onEdit ? (
             <TouchableOpacity
               accessibilityLabel={`Edit ${memory.title}`}
@@ -328,6 +398,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
   },
   itemDetail: { color: "#9AA7BD", fontSize: 13, marginTop: 2 },
+  thumbnail: {
+    borderRadius: 8,
+    height: 48,
+    marginRight: 10,
+    width: 48,
+  },
+  titleFlex: { flex: 1 },
+  titleRow: { alignItems: "center", flexDirection: "row" },
   itemRow: {
     backgroundColor: "#10182A",
     borderRadius: 12,

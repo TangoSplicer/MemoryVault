@@ -9,6 +9,7 @@ import {
 } from "react-native";
 import { vaultStore } from "../lib/store";
 import { isoToUK, ukToISO } from "../lib/dates";
+import { PhotoControls } from "../components/PhotoControls";
 import type { VaultNode } from "../lib/types";
 
 const KIND_LABELS: Record<string, string> = {
@@ -65,6 +66,7 @@ export function EditScreen({ nodeId, ownerId, onDone, onDeleted }: Props) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [unlinked, setUnlinked] = useState("");
   const [unlinkError, setUnlinkError] = useState("");
+  const [, setVersion] = useState(0);
 
   if (!node || (node.kind !== "memory" && node.kind !== "event" && node.kind !== "reminder")) {
     return (
@@ -261,7 +263,9 @@ export function EditScreen({ nodeId, ownerId, onDone, onDeleted }: Props) {
             </Text>
           </TouchableOpacity>
           <Text style={styles.body}>
-            Shown in the app on the day — not a system notification yet.
+            Pops up at 9am on this date if notifications are allowed
+            for MemoryVault, and shows in Due today in the app either
+            way.
           </Text>
         </>
       ) : null}
@@ -301,6 +305,14 @@ export function EditScreen({ nodeId, ownerId, onDone, onDeleted }: Props) {
 
       {item.kind === "memory" ? (
         <>
+          <Text style={styles.label}>Photo</Text>
+          <PhotoControls
+            nodeId={item.id}
+            kind="memory"
+            photo={vaultStore.node(item.id)?.photo}
+            label={item.title}
+            onChanged={() => setVersion((v) => v + 1)}
+          />
           <Text style={styles.label}>Tags</Text>
           <Text style={styles.body}>
             A light way to group memories — tags are yours to type;

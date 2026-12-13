@@ -11,6 +11,8 @@ import { vaultStore } from "../lib/store";
 import { isoToUK } from "../lib/dates";
 import { EMPTY_FILTERS, type GraphFilters } from "../lib/graph";
 import { SelectDropdown } from "../components/SelectDropdown";
+import { Accordion } from "../components/Accordion";
+import { buildTimeline, type TimelineEntry } from "../lib/timeline";
 import type { VaultNode } from "../lib/types";
 
 /**
@@ -30,6 +32,14 @@ import type { VaultNode } from "../lib/types";
  * many memories carry each one. Tapping a tag searches for it.
  * Nothing is pre-filled: the tag list only shows tags the user has
  * actually added.
+ *
+ * The timeline of family events (0.9.0) lives here too, as a
+ * collapsed section under the search — no new tab for one list.
+ * Births, deaths, dated events and memories with a happened date,
+ * in date order, narrowable to one area or family group. Undated
+ * items are excluded and the section says so; relationships
+ * (marriages included) carry no date in the app, so none are
+ * placed and no marriage date is invented.
  */
 interface Props {
   initialQuery?: string;
@@ -48,7 +58,7 @@ const KIND_LABELS: Record<string, string> = {
 };
 
 function ownersLabel(owners: VaultNode[]): string {
-  if (owners.length === 0) return "Just for me";
+  if (owners.length === 0) return "No owner recorded";
   const centre = vaultStore.centre();
   return owners
     .map((o) => (centre && o.id === centre.id ? "Just for me" : o.title))
@@ -64,6 +74,7 @@ export function SearchScreen({ initialQuery, onOpenPerson, onOpenHome, onOpenGra
   const [query, setQuery] = useState(initialQuery ?? "");
   const [kindFilter, setKindFilter] = useState("");
   const [groupFilter, setGroupFilter] = useState("");
+  const [timelineBranch, setTimelineBranch] = useState("");
   const allHits = vaultStore.search(query);
   const tags = vaultStore.allTags();
   const groups = vaultStore.familyGroups();
@@ -79,6 +90,30 @@ export function SearchScreen({ initialQuery, onOpenPerson, onOpenHome, onOpenGra
     }
     return true;
   });
+
+  const branches = [
+    ...vaultStore.topLevelBranches(),
+    ...vaultStore.familyGroups(),
+  ];
+  const timeline = buildTimeline(
+    vaultStore.allNodes(),
+    vaultStore.allEdges(),
+    vaultStore.relationships().length,
+    { branchId: timelineBranch },
+  );
+  const timelineYears: { year: string; entries: TimelineEntry[] }[] = [];
+  for (const entry of timeline.entries) {
+    const year = entry.date.slice(0, 4);
+    const last = timelineYears[timelineYears.length - 1];
+    if (last && last.year === year) last.entries.push(entry);
+    else timelineYears.push({ year, entries: [entry] });
+  }
+
+  function openTimelineEntry(entry: TimelineEntry) {
+    const personId = entry.personIds[0];
+    if (personId) onOpenPerson(personId);
+    else onOpenHome();
+  }
 
   function openHit(hit: { node: VaultNode; owners: VaultNode[]; groups: VaultNode[] }) {
     if (hit.node.kind === "person") {
@@ -171,6 +206,85 @@ export function SearchScreen({ initialQuery, onOpenPerson, onOpenHome, onOpenGra
         </>
       ) : null}
 
+
+      <Accordion
+        title={`Timeline of family events (${timeline.entries.length})`}
+        hasSomething={false}
+      >
+        <Text style={styles.body}>
+          Births, deaths, dated events and memories with a happened
+          date, oldest first. Anything with no date is left out —
+          {timeline.undated.memories > 0
+            ? ` ${timeline.undated.memories} ${timeline.undated.memories === 1 ? "memory has" : "memories have"} no happened date`
+            : ""}
+          {timeline.undated.events > 0
+            ? `${timeline.undated.memories > 0 ? " and" : ""} ${timeline.undated.events} ${timeline.undated.events === 1 ? "event has" : "events have"} no date`
+            : ""}
+          {timeline.undated.memories === 0 && timeline.undated.events === 0
+            ? " nothing dated is missing"
+            : ""}
+          . Relationships, marriages included, have no date in the
+          app, so they cannot be placed here and no date is guessed
+          for them. A yearly event appears once, on its saved date.
+          {timelineBranch !== ""
+            ? " The undated counts above are for the whole vault, not just this area or group."
+            : ""}
+        </Text>
+        {branches.length > 0 ? (
+          <>
+            <Text style={styles.label}>Area or family group</Text>
+            <SelectDropdown
+              placeholder="The whole vault"
+              label="Filter the timeline by area or family group"
+              value={timelineBranch}
+              onSelect={setTimelineBranch}
+              searchable
+              options={[
+                { value: "", label: "The whole vault" },
+                ...branches.map((b) => ({ value: b.id, label: b.title })),
+              ]}
+            />
+          </>
+        ) : null}
+        {timeline.entries.length === 0 ? (
+          <Text style={styles.body}>
+            Nothing dated to show yet. Add a birth date to a person,
+            a date to an event, or a happened date to a memory, and
+            it will appear here in date order.
+          </Text>
+        ) : (
+          timelineYears.map(({ year, entries }) => (
+            <View key={year}>
+              <Text style={styles.timelineYear}>{year}</Text>
+              {entries.map((entry) => (
+                <TouchableOpacity
+                  key={entry.id}
+                  accessibilityLabel={`${entry.title}, ${isoToUK(entry.date)}`}
+                  accessibilityRole="button"
+                  onPress={() => openTimelineEntry(entry)}
+                  style={styles.hitRow}
+                >
+                  <Text style={styles.hitTitle}>{entry.title}</Text>
+                  <Text style={styles.hitDetail}>
+                    {isoToUK(entry.date)} ·{" "}
+                    {entry.kind === "birth"
+                      ? "Born"
+                      : entry.kind === "death"
+                        ? "Died"
+                        : entry.kind === "event"
+                          ? entry.recursYearly
+                            ? "Event, every year"
+                            : "Event"
+                          : "Memory"}{" "}
+                    · {entry.detail}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          ))
+        )}
+      </Accordion>
+
       {query.trim() === "" ? (
         <Text style={styles.body}>
           Type above to search. Or tap a tag to see every memory with
@@ -257,6 +371,12 @@ const styles = StyleSheet.create({
     padding: 12,
   },
   label: { color: "#FFFFFF", fontSize: 14, fontWeight: "600", marginTop: 20 },
+  timelineYear: {
+    color: "#FFD166",
+    fontSize: 18,
+    fontWeight: "700",
+    marginTop: 16,
+  },
   root: { flex: 1 },
   title: { color: "#FFFFFF", fontSize: 28, fontWeight: "700" },
 });

@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   PanResponder,
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from "react-native";
@@ -34,7 +35,14 @@ import {
   shouldShowNodeKind,
   type GraphFilters,
 } from "../lib/graph";
-import type { NodeKind, VaultNode } from "../lib/types";
+import type { NodeKind, SavedView, VaultNode } from "../lib/types";
+import { pruneSavedView } from "../lib/saved-views";
+import {
+  findRelationshipPath,
+  noPathMessage,
+} from "../lib/pathfinding";
+import Svg, { Path, Polygon } from "react-native-svg";
+import { curvedEdges, type CurvedEdge } from "../lib/curved-edges";
 
 /**
  * Graph — a separate, fully explorable view of the vault.
@@ -50,6 +58,22 @@ import type { NodeKind, VaultNode } from "../lib/types";
  * Layout is deterministic (see lib/graph.ts): centre in the middle,
  * areas ring it, people ring their area, items ring their person.
  * No demo data — an empty vault shows an empty state, not a sample.
+ *
+ * Edges are curves (0.7.0, see lib/curved-edges.ts): one SVG surface
+ * under the nodes, inside the same pan/zoom transform, so panning
+ * and zooming never recompute a path — the geometry is memoised on
+ * the placed nodes/edges and only re-runs when they change.
+ * Structural edges are subtle blue curves; relationships are
+ * stronger amber curves with an arrowhead pointing to the "of"
+ * person, and their label pill sits on the curve's true midpoint.
+ *
+ * Saved views (0.9.0): named graph states — filters, layout, zoom,
+ * pan, label mode — kept inside this vault's snapshot (per-vault by
+ * construction), reopened in one tap, renamed or deleted from the
+ * Views panel. Pathfinding (0.9.0): pick two people and the
+ * shortest chain of saved relationships between them is listed in
+ * plain words and highlighted on the canvas; relationships are
+ * walked either way, but every step keeps its true direction.
  */
 
 const CANVAS = 1800;
@@ -108,6 +132,18 @@ export function GraphScreen({ onOpenPerson, onOpenHome, initialFilters }: Props)
     hops: number;
   } | null>(null);
   const [viewSize, setViewSize] = useState({ w: 0, h: 0 });
+  // 0.9.0 saved views panel: save/rename/delete, errors in plain words.
+  const [viewsOpen, setViewsOpen] = useState(false);
+  const [viewName, setViewName] = useState("");
+  const [viewError, setViewError] = useState("");
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameText, setRenameText] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  // 0.9.0 pathfinding: two picked people, the chain between them.
+  const [pathOpen, setPathOpen] = useState(false);
+  const [pathFromId, setPathFromId] = useState("");
+  const [pathToId, setPathToId] = useState("");
+  const lastFittedPath = useRef<string | null>(null);
   // The opening view is set once, on mount: focus on a single
   // filtered node, or fit the whole vault on screen. A ref guards
   // it so panning away afterwards never snaps the view back.
@@ -246,25 +282,98 @@ export function GraphScreen({ onOpenPerson, onOpenHome, initialFilters }: Props)
   // each other. The selected node's detail below always shows its
   // relationship labels in full, at any zoom.
   const showRelLabels = scale >= REL_LABEL_ZOOM;
+  // Curved edges for everything shown, structural first so amber
+  // relationships draw over blue structure. Memoised on a signature
+  // of the placed positions + edge list: pan/zoom only changes the
+  // canvas transform, so at 50+ nodes a pinch frame recomputes no
+  // geometry and the memoised EdgeLayer below does not re-render.
+  const curveSignature = [
+    ...shownEdges.map((e) => `s:${e.from}>${e.to}`),
+    ...relEdges.map((e) => `r:${e.from}>${e.to}:${e.label}`),
+    ...shownPlaced.map(
+      (p) => `${p.node.id}@${Math.round(p.x)},${Math.round(p.y)}`,
+    ),
+  ].join("|");
+  const curves = useMemo<CurvedEdge[]>(() => {
+    const at = (id: string) => {
+      const p = shownById.get(id);
+      return p ? { x: CENTRE + p.x, y: CENTRE + p.y } : null;
+    };
+    const inputs = [];
+    for (const e of shownEdges) {
+      const from = at(e.from);
+      const to = at(e.to);
+      if (from && to)
+        inputs.push({
+          fromId: e.from,
+          toId: e.to,
+          from,
+          to,
+          kind: "structural" as const,
+        });
+    }
+    for (const e of relEdges) {
+      const from = at(e.from);
+      const to = at(e.to);
+      const target = shownById.get(e.to);
+      if (from && to)
+        inputs.push({
+          fromId: e.from,
+          toId: e.to,
+          from,
+          to,
+          kind: "relationship" as const,
+          label: e.label,
+          targetRadius: target ? NODE_SIZE[target.node.kind] / 2 : undefined,
+        });
+    }
+    return curvedEdges(inputs, { x: CENTRE, y: CENTRE });
+    // curveSignature captures every input above; shownEdges/relEdges/
+    // shownById are rebuilt each render and must not bust the memo.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [curveSignature]);
+  const relCurves = curves.filter((c) => c.kind === "relationship");
   const relLabels = showRelLabels
-    ? relEdges.map((edge, i) => {
-    const from = shownById.get(edge.from);
-    const to = shownById.get(edge.to);
-    if (!from || !to) return null;
-    const midX = CENTRE + (from.x + to.x) / 2;
-    const midY = CENTRE + (from.y + to.y) / 2;
-    return (
-      <View
-        key={`rel-label-${edge.from}-${edge.to}-${i}`}
-        style={[styles.relLabel, { left: midX - 44, top: midY - 11 }]}
-      >
-        <Text style={styles.relLabelText} numberOfLines={1}>
-          {edge.label}
-        </Text>
-      </View>
-    );
-    })
+    ? relCurves.map((curve, i) => (
+        <View
+          key={`rel-label-${curve.fromId}-${curve.toId}-${i}`}
+          style={[
+            styles.relLabel,
+            { left: curve.midpoint.x - 44, top: curve.midpoint.y - 11 },
+          ]}
+        >
+          <Text style={styles.relLabelText} numberOfLines={1}>
+            {curve.label}
+          </Text>
+        </View>
+      ))
     : [];
+  // Pathfinding (0.9.0): the shortest relationship chain between
+  // the two picked people, highlighted on the canvas below.
+  const savedViews = vaultStore.savedViews();
+  const path =
+    pathFromId !== "" && pathToId !== ""
+      ? findRelationshipPath(allNodes, relationships, pathFromId, pathToId)
+      : null;
+  const pathNodeIds = new Set(path ? path.nodeIds : []);
+  // Memoised on the path itself: a fresh Set every render would
+  // defeat EdgeLayer's memo and redraw every curve on pan/zoom.
+  const pathStepsKey = path
+    ? path.steps.map((s) => `${s.relationshipId}:${s.fromId}>${s.toId}`).join("|")
+    : "";
+  const pathCurveKeys = useMemo(() => {
+    const keys = new Set<string>();
+    if (path) {
+      for (const step of path.steps) {
+        keys.add(`${step.fromId}|${step.toId}|${step.label}`);
+        keys.add(`${step.toId}|${step.fromId}|${step.label}`);
+      }
+    }
+    return keys;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pathStepsKey]);
+  const pathFromNode = pathFromId !== "" ? vaultStore.node(pathFromId) : undefined;
+  const pathToNode = pathToId !== "" ? vaultStore.node(pathToId) : undefined;
   const selected = selectedId ? vaultStore.node(selectedId) : undefined;
   const activeCount =
     filters.areas.length +
@@ -370,6 +479,104 @@ export function GraphScreen({ onOpenPerson, onOpenHome, initialFilters }: Props)
     setFilters(EMPTY_FILTERS);
   }
 
+  /** Save the graph exactly as it is now, under the typed name. */
+  function saveCurrentView() {
+    try {
+      vaultStore.addSavedView(viewName, {
+        filters,
+        layout: layoutMode,
+        scale,
+        translate,
+        labelsFull,
+      });
+      setViewName("");
+      setViewError("");
+    } catch (e) {
+      setViewError(e instanceof Error ? e.message : "Could not save that view.");
+    }
+  }
+
+  /**
+   * Reopen a saved view in one tap: filters (with ids of since-
+   * deleted areas/people pruned), layout, zoom, pan, label mode.
+   * The search-and-centre guard is set first so a view filtered to
+   * one person opens at its saved pan/zoom, not re-centred.
+   */
+  function openSavedView(view: SavedView) {
+    const pruned = pruneSavedView(
+      view,
+      new Map(allNodes.map((n) => [n.id, n.kind])),
+    );
+    lastCentredPerson.current =
+      pruned.filters.persons.length === 1 ? pruned.filters.persons[0] : null;
+    setFilters(pruned.filters);
+    setLayoutMode(pruned.layout);
+    setScale(clampZoom(pruned.scale));
+    setTranslate(pruned.translate);
+    setLabelsFull(pruned.labelsFull);
+    setFocusMode(null);
+    setCollapsedIds(new Set());
+    setSelectedId(null);
+    clearPath();
+    setViewsOpen(false);
+    setViewError("");
+  }
+
+  function renameView(id: string) {
+    try {
+      if (!vaultStore.renameSavedView(id, renameText)) {
+        throw new Error("That saved view is not in this vault any more.");
+      }
+      setRenamingId(null);
+      setViewError("");
+    } catch (e) {
+      setViewError(e instanceof Error ? e.message : "Could not rename that view.");
+    }
+  }
+
+  function deleteView(id: string) {
+    vaultStore.deleteSavedView(id);
+    setConfirmDeleteId(null);
+    setViewError("");
+  }
+
+  /**
+   * Picking the second person clears filters, collapses and focus
+   * mode, so nobody on the path is hidden by an old filter.
+   */
+  function pickPathPerson(which: "from" | "to", id: string) {
+    const nextFrom = which === "from" ? id : pathFromId;
+    const nextTo = which === "to" ? id : pathToId;
+    if (which === "from") setPathFromId(id);
+    else setPathToId(id);
+    if (nextFrom !== "" && nextTo !== "") {
+      lastCentredPerson.current = null;
+      setFilters(EMPTY_FILTERS);
+      setCollapsedIds(new Set());
+      setFocusMode(null);
+    }
+  }
+
+  function clearPath() {
+    setPathFromId("");
+    setPathToId("");
+    lastFittedPath.current = null;
+  }
+
+  // Fit the found path on screen once, when it is first found.
+  const pathKey = path ? path.nodeIds.join(">") : null;
+  useEffect(() => {
+    if (!pathKey || !path || viewSize.w === 0) return;
+    if (lastFittedPath.current === pathKey) return;
+    const pathPlaced = placed.filter((p) => pathNodeIds.has(p.node.id));
+    if (pathPlaced.length === 0) return;
+    lastFittedPath.current = pathKey;
+    const fit = fitView(pathPlaced, viewSize.w, viewSize.h);
+    setScale(fit.scale);
+    setTranslate(fit.translate);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pathKey, viewSize.w]);
+
   function nodeDetail(node: VaultNode): string {
     if (node.kind === "centre") {
       const areaCount = branches.length;
@@ -463,7 +670,7 @@ export function GraphScreen({ onOpenPerson, onOpenHome, initialFilters }: Props)
           {filtersActive(filters) ? ` · ${activeCount} filter${activeCount === 1 ? "" : "s"} on` : ""}
         </Text>
         <Text style={styles.legend}>
-          Amber line = relationship · Labels show from 1.6× zoom · Items show from 0.8× · Tap a person to open their quick view
+          Amber curve = relationship, arrow points to the other person · Labels show from 1.6× zoom · Items show from 0.8× · Tap a node to select it
         </Text>
       </View>
 
@@ -522,6 +729,29 @@ export function GraphScreen({ onOpenPerson, onOpenHome, initialFilters }: Props)
           <Text style={styles.filterButtonText}>
             {filtersOpen ? "▾ Filter" : "▸ Filter"}
             {activeCount > 0 ? ` (${activeCount})` : ""}
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          accessibilityLabel={viewsOpen ? "Hide saved views" : "Show saved views"}
+          accessibilityRole="button"
+          onPress={() => setViewsOpen((o) => !o)}
+          style={styles.filterButton}
+        >
+          <Text style={styles.filterButtonText}>
+            {viewsOpen ? "▾ Views" : "▸ Views"}
+            {savedViews.length > 0 ? ` (${savedViews.length})` : ""}
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          accessibilityLabel={
+            pathOpen ? "Hide how connected" : "Show how connected — find the path between two people"
+          }
+          accessibilityRole="button"
+          onPress={() => setPathOpen((o) => !o)}
+          style={styles.filterButton}
+        >
+          <Text style={styles.filterButtonText}>
+            {pathOpen ? "▾ How connected?" : "▸ How connected?"}
           </Text>
         </TouchableOpacity>
         {activeCount > 0 ? (
@@ -662,6 +892,198 @@ export function GraphScreen({ onOpenPerson, onOpenHome, initialFilters }: Props)
         </ScrollView>
       ) : null}
 
+      {viewsOpen ? (
+        <ScrollView
+          style={styles.filterPanel}
+          contentContainerStyle={styles.filterPanelContent}
+        >
+          <Text style={styles.filterHeading}>Saved views</Text>
+          <Text style={styles.body}>
+            A saved view keeps this graph as it is now — filters,
+            layout, zoom, pan and label mode — under a name you
+            choose. Collapse, focus mode and a highlighted path are
+            not saved; reopening a view clears them. Tap a name to
+            reopen it. Views belong to this vault only.
+          </Text>
+          {savedViews.length === 0 ? (
+            <Text style={styles.body}>
+              No saved views yet. Set the graph up how you want it,
+              name it below, and save it.
+            </Text>
+          ) : (
+            savedViews.map((view) => (
+              <View key={view.id} style={styles.viewRow}>
+                {renamingId === view.id ? (
+                  <>
+                    <TextInput
+                      accessibilityLabel={`New name for saved view ${view.name}`}
+                      onChangeText={setRenameText}
+                      placeholder="New name…"
+                      placeholderTextColor="#9AA7BD"
+                      style={styles.viewInput}
+                      value={renameText}
+                    />
+                    <TouchableOpacity
+                      accessibilityLabel={`Save new name for ${view.name}`}
+                      accessibilityRole="button"
+                      onPress={() => renameView(view.id)}
+                      style={styles.smallButton}
+                    >
+                      <Text style={styles.buttonText}>Save name</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      accessibilityLabel="Cancel renaming"
+                      accessibilityRole="button"
+                      onPress={() => setRenamingId(null)}
+                      style={styles.clearButton}
+                    >
+                      <Text style={styles.clearText}>Cancel</Text>
+                    </TouchableOpacity>
+                  </>
+                ) : (
+                  <>
+                    <TouchableOpacity
+                      accessibilityLabel={`Open saved view ${view.name}`}
+                      accessibilityRole="button"
+                      onPress={() => openSavedView(view)}
+                      style={styles.viewOpenButton}
+                    >
+                      <Text style={styles.buttonText}>{view.name}</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      accessibilityLabel={`Rename saved view ${view.name}`}
+                      accessibilityRole="button"
+                      onPress={() => {
+                        setRenamingId(view.id);
+                        setRenameText(view.name);
+                        setConfirmDeleteId(null);
+                      }}
+                      style={styles.clearButton}
+                    >
+                      <Text style={styles.clearText}>Rename</Text>
+                    </TouchableOpacity>
+                    {confirmDeleteId === view.id ? (
+                      <TouchableOpacity
+                        accessibilityLabel={`Confirm delete saved view ${view.name}`}
+                        accessibilityRole="button"
+                        onPress={() => deleteView(view.id)}
+                        style={styles.clearButton}
+                      >
+                        <Text style={styles.deleteText}>Confirm delete</Text>
+                      </TouchableOpacity>
+                    ) : (
+                      <TouchableOpacity
+                        accessibilityLabel={`Delete saved view ${view.name}`}
+                        accessibilityRole="button"
+                        onPress={() => setConfirmDeleteId(view.id)}
+                        style={styles.clearButton}
+                      >
+                        <Text style={styles.clearText}>Delete</Text>
+                      </TouchableOpacity>
+                    )}
+                  </>
+                )}
+              </View>
+            ))
+          )}
+          <Text style={styles.filterHeading}>Save the current view</Text>
+          <View style={styles.viewRow}>
+            <TextInput
+              accessibilityLabel="Name for the current view"
+              onChangeText={setViewName}
+              placeholder="Name this view — e.g. Work"
+              placeholderTextColor="#9AA7BD"
+              style={styles.viewInput}
+              value={viewName}
+            />
+            <TouchableOpacity
+              accessibilityLabel="Save the current graph view"
+              accessibilityRole="button"
+              onPress={saveCurrentView}
+              style={styles.smallButton}
+            >
+              <Text style={styles.buttonText}>Save view</Text>
+            </TouchableOpacity>
+          </View>
+          {viewError !== "" ? (
+            <Text style={styles.errorText}>{viewError}</Text>
+          ) : null}
+        </ScrollView>
+      ) : null}
+
+      {pathOpen ? (
+        <ScrollView
+          style={styles.filterPanel}
+          contentContainerStyle={styles.filterPanelContent}
+        >
+          <Text style={styles.filterHeading}>How is one person connected to another?</Text>
+          <Text style={styles.body}>
+            Pick two people. The shortest chain of saved
+            relationships between them is listed here and highlighted
+            in gold on the graph. Picking both clears any filters so
+            nobody on the path is hidden.
+          </Text>
+          <Text style={styles.filterHeading}>From</Text>
+          <PersonPicker
+            people={people}
+            selectedIds={pathFromId !== "" ? [pathFromId] : []}
+            multi={false}
+            onToggle={(id) => pickPathPerson("from", id)}
+            centre={centre}
+            label="Pick the first person for the path"
+            placeholder="Pick a person…"
+          />
+          <Text style={styles.filterHeading}>To</Text>
+          <PersonPicker
+            people={people}
+            selectedIds={pathToId !== "" ? [pathToId] : []}
+            multi={false}
+            onToggle={(id) => pickPathPerson("to", id)}
+            centre={centre}
+            label="Pick the second person for the path"
+            placeholder="Pick a person…"
+          />
+          {pathFromId !== "" || pathToId !== "" ? (
+            <TouchableOpacity
+              accessibilityLabel="Clear the path"
+              accessibilityRole="button"
+              onPress={clearPath}
+              style={styles.clearButton}
+            >
+              <Text style={styles.clearText}>Clear path</Text>
+            </TouchableOpacity>
+          ) : null}
+          {pathFromNode && pathToNode ? (
+            pathFromId === pathToId ? (
+              <Text style={styles.body}>
+                That is the same person — pick two different people to
+                see how they connect.
+              </Text>
+            ) : path ? (
+              <View>
+                <Text style={styles.pathChain}>
+                  {path.nodeIds
+                    .map((id) => vaultStore.node(id)?.title ?? "Someone")
+                    .join(" → ")}
+                </Text>
+                {path.steps.map((step, i) => (
+                  <Text key={step.relationshipId + i} style={styles.body}>
+                    {i + 1}. {step.text}
+                    {step.direction === "reverse"
+                      ? " (walked against the saved direction)"
+                      : ""}
+                  </Text>
+                ))}
+              </View>
+            ) : (
+              <Text style={styles.body}>
+                {noPathMessage(pathFromNode.title, pathToNode.title)}
+              </Text>
+            )
+          ) : null}
+        </ScrollView>
+      ) : null}
+
       {/* Canvas: pinch to zoom, drag to pan. */}
       <View
         style={styles.canvasWrap}
@@ -685,67 +1107,19 @@ export function GraphScreen({ onOpenPerson, onOpenHome, initialFilters }: Props)
             },
           ]}
         >
-          {shownEdges.map((edge, i) => {
-            const from = shownById.get(edge.from);
-            const to = shownById.get(edge.to);
-            if (!from || !to) return null;
-            const x1 = CENTRE + from.x;
-            const y1 = CENTRE + from.y;
-            const x2 = CENTRE + to.x;
-            const y2 = CENTRE + to.y;
-            const length = Math.hypot(x2 - x1, y2 - y1);
-            const angle = (Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI;
-            return (
-              <View
-                key={`${edge.from}-${edge.to}-${i}`}
-                style={[
-                  styles.edge,
-                  {
-                    left: (x1 + x2) / 2 - length / 2,
-                    top: (y1 + y2) / 2 - 1,
-                    width: length,
-                    transform: [{ rotate: `${angle}deg` }],
-                  },
-                ]}
-              />
-            );
-          })}
-          {/* Relationship edges: thicker and amber, so they stand out
-              from the structural edges. The lines are drawn here,
-              under the nodes; the labels are drawn after the nodes
-              (see relLabels below), so a node disc can never hide a
-              label — a label whose midpoint lands on a node used to
-              come out truncated, e.g. "Dr" for "Daughter". */}
-          {relEdges.map((edge, i) => {
-            const from = shownById.get(edge.from);
-            const to = shownById.get(edge.to);
-            if (!from || !to) return null;
-            const x1 = CENTRE + from.x;
-            const y1 = CENTRE + from.y;
-            const x2 = CENTRE + to.x;
-            const y2 = CENTRE + to.y;
-            const length = Math.hypot(x2 - x1, y2 - y1);
-            const angle = (Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI;
-            const midX = (x1 + x2) / 2;
-            const midY = (y1 + y2) / 2;
-            return (
-              <View
-                key={`rel-${edge.from}-${edge.to}-${i}`}
-                style={[
-                  styles.relEdge,
-                  {
-                    left: midX - length / 2,
-                    top: midY - 1.5,
-                    width: length,
-                    transform: [{ rotate: `${angle}deg` }],
-                  },
-                ]}
-              />
-            );
-          })}
+          {/* Curved edges: one SVG surface under the nodes.
+              Structural blue curves first, amber relationship
+              curves (with arrowheads) over them — see EdgeLayer. */}
+          <EdgeLayer
+            curves={curves}
+            pathCurveKeys={pathCurveKeys}
+            pathActive={path !== null && path.steps.length > 0}
+          />
           {shownPlaced.map(({ node, x, y }) => {
             const size = NODE_SIZE[node.kind];
             const isSelected = selectedId === node.id;
+            const onPath = pathNodeIds.has(node.id);
+            const dimmed = path !== null && path.steps.length > 0 && !onPath;
             const isCollapsed = collapsedIds.has(node.id);
             // A collapsed household/area shows its member count on
             // the node itself, so it reads as one node with N
@@ -777,7 +1151,9 @@ export function GraphScreen({ onOpenPerson, onOpenHome, initialFilters }: Props)
                     width: size,
                     height: size,
                     borderRadius: size / 2,
-                    borderWidth: isSelected ? 3 : 0,
+                    borderColor: onPath ? "#FFD166" : "#FFFFFF",
+                    borderWidth: onPath ? 4 : isSelected ? 3 : 0,
+                    opacity: dimmed ? 0.35 : 1,
                   },
                 ]}
               >
@@ -923,8 +1299,8 @@ export function GraphScreen({ onOpenPerson, onOpenHome, initialFilters }: Props)
         </View>
       ) : (
         <Text style={[styles.body, styles.hint]}>
-          Drag to pan, pinch to zoom. Tap a node to see it — tap a person
-          to open their quick view. Relationship labels appear when you
+          Drag to pan, pinch to zoom. Tap a node to select it, then
+          open its quick view from the panel below. Relationship labels appear when you
           zoom in to 1.6× or more. Fit shows the whole vault; the map
           in the corner jumps to any part of it.
         </Text>
@@ -932,6 +1308,84 @@ export function GraphScreen({ onOpenPerson, onOpenHome, initialFilters }: Props)
     </View>
   );
 }
+
+/**
+ * All graph edges on one SVG surface (0.7.0). Memoised: it only
+ * re-renders when the curve list changes (nodes/edges/layout), never
+ * on pan/zoom — the canvas transform moves the whole surface.
+ * Structural edges: subtle blue, 2 units, no arrowhead. Relationship
+ * edges: amber, 3 units, arrowhead toward the "of" person.
+ */
+const EdgeLayer = memo(function EdgeLayer({
+  curves,
+  pathCurveKeys,
+  pathActive,
+}: {
+  curves: CurvedEdge[];
+  /** Relationship curves on the found path (0.9.0), drawn gold and thick. */
+  pathCurveKeys: Set<string>;
+  pathActive: boolean;
+}) {
+  return (
+    <Svg
+      width={CANVAS}
+      height={CANVAS}
+      style={styles.edgeLayer}
+      pointerEvents="none"
+    >
+      {curves.map((curve, i) =>
+        curve.kind === "structural" ? (
+          <Path
+            key={`edge-${curve.fromId}-${curve.toId}-${i}`}
+            d={curve.path}
+            stroke="#2A4A7F"
+            strokeWidth={2}
+            strokeOpacity={pathActive ? 0.25 : 0.85}
+            fill="none"
+            strokeLinecap="round"
+          />
+        ) : (
+          <Path
+            key={`relEdge-${curve.fromId}-${curve.toId}-${i}`}
+            d={curve.path}
+            stroke={
+              pathCurveKeys.has(`${curve.fromId}|${curve.toId}|${curve.label}`)
+                ? "#FFD166"
+                : "#D9A441"
+            }
+            strokeWidth={
+              pathCurveKeys.has(`${curve.fromId}|${curve.toId}|${curve.label}`)
+                ? 6
+                : 3
+            }
+            strokeOpacity={
+              pathActive &&
+              !pathCurveKeys.has(`${curve.fromId}|${curve.toId}|${curve.label}`)
+                ? 0.3
+                : 1
+            }
+            fill="none"
+            strokeLinecap="round"
+          />
+        ),
+      )}
+      {curves.map((curve, i) => {
+        if (!curve.arrow) return null;
+        const onPath = pathCurveKeys.has(
+          `${curve.fromId}|${curve.toId}|${curve.label}`,
+        );
+        return (
+          <Polygon
+            key={`relArrow-${curve.fromId}-${curve.toId}-${i}`}
+            points={curve.arrow.points}
+            fill={onPath ? "#FFD166" : "#D9A441"}
+            fillOpacity={pathActive && !onPath ? 0.3 : 1}
+          />
+        );
+      })}
+    </Svg>
+  );
+});
 
 interface TouchPoint {
   pageX: number;
@@ -1002,15 +1456,10 @@ const styles = StyleSheet.create({
   },
   clearText: { color: "#9AA7BD", fontSize: 14 },
   content: { padding: 16, paddingBottom: 24 },
+  edgeLayer: { left: 0, position: "absolute", top: 0 },
   detail: { padding: 16, paddingTop: 8 },
   detailRow: { flexDirection: "row", flexWrap: "wrap" },
   detailTitle: { color: "#FFFFFF", fontSize: 20, fontWeight: "700" },
-  edge: { backgroundColor: "#2A4A7F", height: 2, position: "absolute" },
-  relEdge: {
-    backgroundColor: "#D9A441",
-    height: 3,
-    position: "absolute",
-  },
   relLabel: {
     alignItems: "center",
     backgroundColor: "#D9A441",
@@ -1022,11 +1471,58 @@ const styles = StyleSheet.create({
     width: 88,
   },
   relLabelText: { color: "#0B1020", fontSize: 11, fontWeight: "700" },
-  filterBar: { flexDirection: "row", paddingHorizontal: 16, paddingTop: 8 },
+  filterBar: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    paddingHorizontal: 16,
+    paddingTop: 8,
+  },
+  viewRow: {
+    alignItems: "center",
+    flexDirection: "row",
+    flexWrap: "wrap",
+    marginTop: 8,
+  },
+  viewOpenButton: {
+    backgroundColor: "#2A4A7F",
+    borderRadius: 12,
+    justifyContent: "center",
+    marginRight: 4,
+    minHeight: 44,
+    paddingHorizontal: 16,
+  },
+  viewInput: {
+    backgroundColor: "#10182A",
+    borderRadius: 12,
+    color: "#FFFFFF",
+    flex: 1,
+    fontSize: 16,
+    marginRight: 8,
+    minHeight: 44,
+    minWidth: 160,
+    paddingHorizontal: 12,
+  },
+  smallButton: {
+    backgroundColor: "#2A4A7F",
+    borderRadius: 12,
+    justifyContent: "center",
+    minHeight: 44,
+    paddingHorizontal: 16,
+  },
+  deleteText: { color: "#E88A8A", fontSize: 14, fontWeight: "600" },
+  errorText: { color: "#E88A8A", fontSize: 14, marginTop: 8 },
+  pathChain: {
+    color: "#FFD166",
+    fontSize: 16,
+    fontWeight: "700",
+    marginTop: 12,
+  },
   filterButton: {
     alignItems: "center",
     backgroundColor: "#10182A",
     borderRadius: 12,
+    marginRight: 8,
+    marginTop: 4,
     minHeight: 44,
     justifyContent: "center",
     paddingHorizontal: 16,

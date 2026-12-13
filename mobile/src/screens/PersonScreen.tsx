@@ -18,6 +18,7 @@ import { MemoryRow } from "./MemoryRow";
 import { Accordion } from "../components/Accordion";
 import { PersonPicker } from "../components/PersonPicker";
 import { SelectDropdown } from "../components/SelectDropdown";
+import { PhotoControls } from "../components/PhotoControls";
 import type { CaptureKind, VaultNode } from "../lib/types";
 
 /**
@@ -401,6 +402,16 @@ export function PersonScreen({ personId, onBack, onCapture, onEdit, onDeleted }:
         </Text>
       ) : null}
       <Text style={styles.body}>{vaultStore.quickLine(personId)}</Text>
+
+      {/* Photo (0.8.0): shown here and on their family-tree card.
+          Stored in the vault on this phone only, shrunk first. */}
+      <PhotoControls
+        nodeId={person.id}
+        kind="person"
+        photo={person.photo}
+        label={person.title}
+        onChanged={() => setVersion((v) => v + 1)}
+      />
 
       {/* Birth and death dates — shown on the family tree as
           years ("b. 1990", "d. 2020") and used to order siblings

@@ -13,6 +13,7 @@ import { MemoryRow } from "./MemoryRow";
 import { PersonPicker } from "../components/PersonPicker";
 import { Accordion } from "../components/Accordion";
 import type { CaptureKind, VaultNode } from "../lib/types";
+import type { NotificationPermissionState } from "../lib/notifications";
 
 /** Detail line for an item: note / date, happened date, notify flag. */
 function centreItemDetail(item: VaultNode, base: string): string {
@@ -50,6 +51,11 @@ interface Props {
   refresh: () => void;
   /** Plain-words error when the saved vault could not be read, or "" when it loaded fine. */
   corruptError: string;
+  /** The open vault's name (0.8.0 multi-vault), shown in the header when there are several. */
+  vaultName: string;
+  vaultCount: number;
+  /** Whether system notifications are allowed on this phone. */
+  notificationState: NotificationPermissionState;
 }
 
 export function TodayScreen({
@@ -58,6 +64,9 @@ export function TodayScreen({
   onOpenSettings,
   refresh,
   corruptError,
+  vaultName,
+  vaultCount,
+  notificationState,
 }: Props) {
   const [centreName, setCentreName] = useState("");
   const [error, setError] = useState("");
@@ -82,8 +91,9 @@ export function TodayScreen({
   // memories newest first (see centreQuickView in the store).
   const centreView = centre ? vaultStore.centreQuickView() : undefined;
   // Items with notifications switched on, due today. This is the
-  // in-app reminder surface — shown when the app is opened. System
-  // notifications are not wired up yet (see the note in the section).
+  // in-app reminder surface — shown when the app is opened. Since
+  // 0.8.0 the same items also get a scheduled system notification
+  // for 9am when the phone allows it; Due today stays either way.
   // Today is the phone's LOCAL date: the old UTC date could be a
   // different day from the date on the phone, so an item due today
   // would never match and the section never appeared.
@@ -173,11 +183,17 @@ export function TodayScreen({
   return (
     <ScrollView style={styles.root} contentContainerStyle={styles.content}>
       <Text style={styles.title}>Today</Text>
+      {vaultCount > 1 ? (
+        <Text style={styles.subtitle}>
+          Vault: {vaultName} — switch vaults in Settings.
+        </Text>
+      ) : null}
 
       {!centre ? (
         <>
           <Text style={styles.subtitle}>
-            Your vault is empty. Set yourself up as the centre node first.
+            This vault is empty. Set yourself up as the centre node
+            first — each vault has its own centre node.
           </Text>
           <TextInput
             accessibilityLabel="Your name, for the centre node"
@@ -223,8 +239,9 @@ export function TodayScreen({
                   </View>
                 ))}
                 <Text style={styles.body}>
-                  Shown here when you open the app — nothing pops up
-                  while the app is closed yet.
+                  {notificationState === "granted"
+                    ? "Also scheduled as a system notification for 9am today, even while the app is closed."
+                    : "Shown here when you open the app — notifications are not allowed for MemoryVault, so nothing pops up while the app is closed. Allow them in Settings."}
                 </Text>
               </>
             )}
