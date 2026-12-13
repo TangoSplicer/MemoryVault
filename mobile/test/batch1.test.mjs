@@ -150,7 +150,9 @@ test("persistence: corrupt saved data is reported, left alone, and never overwri
   assert.equal(storage.map.get(VAULT_KEY), "{this is not json");
   // Only the user's deliberate "Start fresh" clears it.
   await store.discardCorruptSavedVault();
-  assert.equal(storage.map.has(VAULT_KEY), false);
+  // Start fresh replaces the corrupt value with what is in memory
+  // (the centre node added above), so it survives closing the app.
+  assert.notEqual(storage.map.get(VAULT_KEY), "{this is not json");
   await store.saveNow();
   const reloaded = new VaultStore();
   assert.equal((await reloaded.attachStorage(storage)).status, "loaded");

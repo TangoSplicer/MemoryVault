@@ -567,7 +567,7 @@ test("screens: Graph filter is dropdown panels with a legend, not a chip wall", 
     graph.includes("Labels show from 1.6× zoom"),
     "the Graph must have a one-line legend",
   );
-  assert.ok(graph.includes("Amber line = relationship"), "the legend must explain the amber line");
+  assert.ok(graph.includes("Amber curve = relationship"), "the legend must explain the amber curve (0.7.0)");
 });
 
 test("screens: quick view relationships are a label dropdown and a person dropdown, with a note", () => {
@@ -594,15 +594,15 @@ test("screens: builder slots are accordions, one open at a time, with birth and 
   );
 });
 
-test("version is 0.5.0 in the app, app.json and package.json", () => {
+test("version is 0.9.0 in the app, app.json and package.json", () => {
   const version = read("src/lib/version.ts");
   const match = version.match(/APP_VERSION = "([^"]+)"/);
   assert.ok(match, "the app version must be declared in one place");
-  assert.equal(match[1], "0.5.0");
+  assert.equal(match[1], "0.9.0");
   const appJson = JSON.parse(read("app.json"));
   const packageJson = JSON.parse(read("package.json"));
-  assert.equal(appJson.expo.version, "0.5.0", "app.json must say 0.5.0");
-  assert.equal(packageJson.version, "0.5.0", "package.json must say 0.5.0");
+  assert.equal(appJson.expo.version, "0.9.0", "app.json must say 0.9.0");
+  assert.equal(packageJson.version, "0.9.0", "package.json must say 0.9.0");
   assert.ok(
     !version.includes("0.4.0") && !appJson.expo.version.includes("0.4.0"),
     "no 0.4.0 must remain",

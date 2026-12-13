@@ -358,7 +358,7 @@ test("collapse: a collapsed group renders as one node; expanding brings everyone
   const family = store.addBranch("Family");
   const ownerId = store.addPerson("Alex", [family]);
   const groupId = store.addFamilyGroup(ownerId);
-  const memberId = store.addPerson("Sam", [family]);
+  const memberId = store.addPerson("Sam");
   store.addPersonToArea(memberId, groupId);
   const otherId = store.addPerson("Pat", [family]);
   const sharedId = store.addMemoryForPeople(
@@ -616,17 +616,17 @@ test("usability: Today stays a short dashboard; explanatory text is one line", (
   );
 });
 
-// --- 12. Version 0.5.0 ---
+// --- 12. Version (0.5.0 then; bumped to 0.6.0 with the tree rebuild) ---
 
-test("version is 0.5.0 in the app, app.json and package.json", () => {
+test("version is 0.9.0 in the app, app.json and package.json", () => {
   const version = read("src/lib/version.ts");
   const match = version.match(/APP_VERSION = "([^"]+)"/);
   assert.ok(match, "the app version must be declared in one place");
-  assert.equal(match[1], "0.5.0");
+  assert.equal(match[1], "0.9.0");
   const appJson = JSON.parse(read("app.json"));
-  assert.equal(appJson.expo.version, "0.5.0");
+  assert.equal(appJson.expo.version, "0.9.0");
   const packageJson = JSON.parse(read("package.json"));
-  assert.equal(packageJson.version, "0.5.0");
+  assert.equal(packageJson.version, "0.9.0");
   const settings = read("src/screens/SettingsScreen.tsx");
   assert.ok(
     settings.includes("Version {APP_VERSION}"),

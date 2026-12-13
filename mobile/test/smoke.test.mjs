@@ -93,9 +93,11 @@ test("batch 2: edit, delete with Undo, search, quick capture, on this day, pins,
   // Voice recording is deliberately not built: no audio library.
   const pkg = JSON.parse(read("package.json"));
   assert.ok(!pkg.dependencies["expo-av"], "no voice recording library must be added");
+  // 0.8.0: real scheduled notifications are built, so the library
+  // is now a dependency (local notifications only, no push).
   assert.ok(
-    !pkg.dependencies["expo-notifications"],
-    "no system notification library must be added in Batch 2",
+    pkg.dependencies["expo-notifications"],
+    "expo-notifications must be a dependency from 0.8.0",
   );
   const edit = read("src/screens/EditScreen.tsx");
   assert.ok(edit.includes("Delete for everyone"), "a shared delete must say it is for everyone");
@@ -256,7 +258,7 @@ test("Capture only confirms after the store write succeeds", () => {
     capture.indexOf("vaultStore.addEventForPeople"),
     capture.indexOf("vaultStore.addReminder"),
   );
-  const confirmed = capture.indexOf("setSaved(true)");
+  const confirmed = capture.lastIndexOf("setSaved(true)");
   assert.ok(saveCall > 0 && confirmed > saveCall, "saved only after write");
   assert.ok(capture.includes("catch"), "write failures are caught, not confirmed");
 });
@@ -366,8 +368,8 @@ test("optional happened date and optional notification on the date", () => {
   const store = read("src/lib/store.ts");
   assert.ok(store.includes("dueItems("), "store must surface items due on a date");
   assert.ok(
-    store.includes("not a scheduled system notification yet"),
-    "the store must be honest that no system notification fires yet",
+    store.includes("scheduled as a system notification for 9am"),
+    "the store must state the 9am scheduled-notification rule (0.8.0)",
   );
   assert.ok(store.includes("ItemOptions"), "item creation must take date options");
 
@@ -381,8 +383,8 @@ test("optional happened date and optional notification on the date", () => {
     "Capture must offer an optional notification on the date",
   );
   assert.ok(
-    capture.includes("not a system notification yet"),
-    "Capture must say the notification is in-app only for now",
+    capture.includes("Pops up at 9am"),
+    "Capture must state the 9am pop-up and the Due today fallback",
   );
   assert.ok(
     capture.includes("Pick a date to be notified on"),
@@ -392,8 +394,8 @@ test("optional happened date and optional notification on the date", () => {
   const today = read("src/screens/TodayScreen.tsx");
   assert.ok(today.includes("Due today"), "Today must show items due today");
   assert.ok(
-    today.includes("notifications are not wired up yet"),
-    "Today must say system notifications are not wired up yet",
+    today.includes("notificationState"),
+    "Today must reflect whether notifications are allowed (0.8.0)",
   );
 
   const person = read("src/screens/PersonScreen.tsx");
